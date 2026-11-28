@@ -25,14 +25,21 @@ function normalizeSupabaseKey(raw: unknown): string {
   return raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
 }
 
-const supabaseUrl = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
-const supabaseAnonKey = normalizeSupabaseKey(import.meta.env.VITE_SUPABASE_ANON_KEY);
+const DEFAULT_SUPABASE_URL = 'https://dgdbqpcujfymiisnzzso.supabase.co';
+const envRecord = import.meta.env as Record<string, string | undefined>;
+
+const supabaseUrl =
+  normalizeSupabaseUrl(envRecord.VITE_SUPABASE_URL || envRecord.SUPABASE_URL) ||
+  DEFAULT_SUPABASE_URL;
+const supabaseAnonKey = normalizeSupabaseKey(
+  envRecord.VITE_SUPABASE_ANON_KEY || envRecord.SUPABASE_ANON_KEY || ''
+);
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
 export const supabase: SupabaseClient = createClient(
-  supabaseUrl || 'https://placeholder.supabase.co',
-  supabaseAnonKey || 'placeholder-anon-key',
+  supabaseUrl,
+  supabaseAnonKey || 'missing-supabase-anon-key',
   {
     auth: {
       persistSession: true,

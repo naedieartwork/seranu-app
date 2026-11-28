@@ -16,20 +16,22 @@ export default defineConfig(() => {
         manifest: false,
         includeAssets: [
           'manifest.json',
-          'favicon.ico',
-          'favicon-32x32.png',
-          'favicon-48x48.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'assets/aistudio/1795553028362_4fc77eb2.jpg',
-          'sw-adzan-push.js'
+          'pwa-maskable-512x512.png'
         ],
         workbox: {
           importScripts: ['./sw-adzan-push.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,webp,woff,woff2,json}'],
+          cleanupOutdatedCaches: true,
+          globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
+          globIgnores: [
+            '**/sw.js',
+            '**/workbox-*.js',
+            '**/sw-adzan-push.js',
+            '**/src/assets/**'
+          ],
           runtimeCaching: [
             {
               urlPattern: ({ url, sameOrigin, request }) =>
