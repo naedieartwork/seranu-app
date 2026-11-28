@@ -1,5 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { Compass, MapPin, Navigation, RotateCcw, CheckCircle2, Smartphone } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Compass,
+  MapPin,
+  Navigation,
+  RotateCcw,
+  CheckCircle2,
+  Radio
+} from 'lucide-react';
 import { IndonesianCity } from '../types/islamic';
 import { INDONESIAN_CITIES } from '../data/cities';
 import { calculateDistanceToKaabaKm, calculateQiblaBearing } from '../utils/islamicUtils';
@@ -11,13 +18,51 @@ interface KiblatTabProps {
   onSelectCity: (city: IndonesianCity) => void;
 }
 
+type ExtendedDeviceOrientationEvent = DeviceOrientationEvent & {
+  webkitCompassHeading?: number;
+  webkitCompassAccuracy?: number;
+};
+
+type DeviceOrientationEventCtor = typeof DeviceOrientationEvent & {
+  requestPermission?: () => Promise<'granted' | 'denied'>;
+};
+
+function normalizeDegrees(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+function shortestAngleDelta(fromDeg: number, toDeg: number): number {
+  return ((toDeg - fromDeg + 540) % 360) - 180;
+}
+
+function getScreenOrientationAngle(): number {
+  if (typeof window === 'undefined') return 0;
+  if (typeof window.screen?.orientation?.angle === 'number') {
+    return window.screen.orientation.angle;
+  }
+  const legacyOrientation = (window as unknown as { orientation?: number }).orientation;
+  return typeof legacyOrientation === 'number' ? legacyOrientation : 0;
+}
+
 export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity }) => {
+  // Normalized integer heading (0..359) for UI readouts & alignment calculation
   const [deviceHeading, setDeviceHeading] = useState<number>(0);
+  // Continuous unwrapped angle (can exceed 0..360) for smooth SVG rotation without 0°/360° jumps
+  const [smoothRotation, setSmoothRotation] = useState<number>(0);
   const [sensorActive, setSensorActive] = useState<boolean>(false);
+  const [isActivatingSensor, setIsActivatingSensor] = useState<boolean>(false);
+  const [sensorSessionKey, setSensorSessionKey] = useState<number>(0);
   const [sensorStatusMsg, setSensorStatusMsg] = useState<string>(
-    'Menggunakan mode kompas interaktif & kalkulasi koordinat astronomis.'
+    'Ketuk "Aktifkan Sensor Kompas" atau gerakkan ponsel membentuk angka 8 untuk mengkalibrasi magnetometer.'
   );
   const [isLocating, setIsLocating] = useState<boolean>(false);
+
+  const hasAbsoluteEventRef = useRef<boolean>(false);
+  const sensorActiveRef = useRef<boolean>(false);
+  const targetHeadingRef = useRef<number>(0);
+  const continuousHeadingRef = useRef<number>(0);
+  const lastReportedDegRef = useRef<number>(0);
+  const activationCheckTimerRef = useRef<number | null>(null);
 
   const qiblaDegree = calculateQiblaBearing(selectedCity.latitude, selectedCity.longitude);
   const distanceKm = calculateDistanceToKaabaKm(selectedCity.latitude, selectedCity.longitude);
@@ -27,53 +72,193 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
   const angularDiff = Math.min(relativeQiblaAngle, 360 - relativeQiblaAngle);
   const isAlignedWithKaaba = angularDiff <= 4;
 
+  // Smoothly interpolate continuousHeadingRef toward targetHeadingRef using shortest circular path
   useEffect(() => {
-    const handleOrientation = (event: DeviceOrientationEvent) => {
-      // Check iOS webkitCompassHeading or standard alpha
-      const anyEvent = event as any;
-      if (typeof anyEvent.webkitCompassHeading === 'number') {
-        setDeviceHeading(Math.round(anyEvent.webkitCompassHeading));
-        setSensorActive(true);
-        setSensorStatusMsg('Sensor magnetik kompas perangkat aktif.');
-      } else if (event.alpha !== null) {
-        const heading = Math.round((360 - event.alpha) % 360);
-        setDeviceHeading(heading);
-        setSensorActive(true);
-        setSensorStatusMsg('Sensor orientasi perangkat aktif.');
+    let rafId = 0;
+
+    const tick = () => {
+      const current = continuousHeadingRef.current;
+      const targetNormalized = targetHeadingRef.current;
+      const currentNormalized = normalizeDegrees(current);
+      const delta = shortestAngleDelta(currentNormalized, targetNormalized);
+
+      if (Math.abs(delta) > 0.08) {
+        const nextContinuous = current + delta * 0.18;
+        continuousHeadingRef.current = nextContinuous;
+        setSmoothRotation(nextContinuous);
+
+        const rounded = Math.round(normalizeDegrees(nextContinuous)) % 360;
+        if (rounded !== lastReportedDegRef.current) {
+          lastReportedDegRef.current = rounded;
+          setDeviceHeading(rounded);
+        }
       }
+
+      rafId = window.requestAnimationFrame(tick);
     };
 
-    window.addEventListener('deviceorientationabsolute' as any, handleOrientation, true);
-    window.addEventListener('deviceorientation', handleOrientation, true);
-
+    rafId = window.requestAnimationFrame(tick);
     return () => {
-      window.removeEventListener('deviceorientationabsolute' as any, handleOrientation, true);
-      window.removeEventListener('deviceorientation', handleOrientation, true);
+      window.cancelAnimationFrame(rafId);
     };
   }, []);
 
-  const requestDeviceCompassPermission = async () => {
-    const anyDeviceOrientation = DeviceOrientationEvent as any;
-    if (typeof anyDeviceOrientation?.requestPermission === 'function') {
+  const pushSensorHeading = useCallback((rawHeading: number, sourceLabel: string) => {
+    if (!Number.isFinite(rawHeading)) return;
+    const normalized = normalizeDegrees(rawHeading);
+    targetHeadingRef.current = normalized;
+
+    if (!sensorActiveRef.current) {
+      sensorActiveRef.current = true;
+      setSensorActive(true);
+      setIsActivatingSensor(false);
+      // Align continuous angle cleanly on first lock to avoid an initial long spin
+      continuousHeadingRef.current = normalized;
+      setSmoothRotation(normalized);
+      const rounded = Math.round(normalized) % 360;
+      lastReportedDegRef.current = rounded;
+      setDeviceHeading(rounded);
+      setSensorStatusMsg(sourceLabel);
+    }
+  }, []);
+
+  // Listen to Android absolute magnetometer first, with deviceorientation (iOS webkitCompassHeading / absolute) fallback
+  useEffect(() => {
+    hasAbsoluteEventRef.current = false;
+
+    const handleAbsoluteOrientation = (rawEvent: Event) => {
+      const event = rawEvent as ExtendedDeviceOrientationEvent;
+      if (typeof event.alpha !== 'number' || !Number.isFinite(event.alpha)) return;
+
+      hasAbsoluteEventRef.current = true;
+      const screenAngle = getScreenOrientationAngle();
+      const magneticHeading = normalizeDegrees(360 - event.alpha + screenAngle);
+      pushSensorHeading(
+        magneticHeading,
+        'Sensor magnetometer absolut perangkat aktif (arah utara magnetik sejati).'
+      );
+    };
+
+    const handleFallbackOrientation = (rawEvent: Event) => {
+      const event = rawEvent as ExtendedDeviceOrientationEvent;
+
+      // Priority 1 in fallback: iOS Safari webkitCompassHeading
+      if (
+        typeof event.webkitCompassHeading === 'number' &&
+        Number.isFinite(event.webkitCompassHeading)
+      ) {
+        pushSensorHeading(
+          event.webkitCompassHeading,
+          'Sensor kompas magnetik iOS (webkitCompassHeading) aktif.'
+        );
+        return;
+      }
+
+      // Priority 2 in fallback: Only if deviceorientationabsolute has never fired AND event.absolute === true
+      if (
+        !hasAbsoluteEventRef.current &&
+        event.absolute === true &&
+        typeof event.alpha === 'number' &&
+        Number.isFinite(event.alpha)
+      ) {
+        const screenAngle = getScreenOrientationAngle();
+        const magneticHeading = normalizeDegrees(360 - event.alpha + screenAngle);
+        pushSensorHeading(
+          magneticHeading,
+          'Sensor magnetometer absolut perangkat aktif.'
+        );
+      }
+    };
+
+    window.addEventListener('deviceorientationabsolute', handleAbsoluteOrientation, true);
+    window.addEventListener('deviceorientation', handleFallbackOrientation, true);
+
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', handleAbsoluteOrientation, true);
+      window.removeEventListener('deviceorientation', handleFallbackOrientation, true);
+    };
+  }, [sensorSessionKey, pushSensorHeading]);
+
+  useEffect(() => {
+    return () => {
+      if (activationCheckTimerRef.current !== null) {
+        window.clearTimeout(activationCheckTimerRef.current);
+      }
+    };
+  }, []);
+
+  const activateCompassSensor = useCallback(async () => {
+    setIsActivatingSensor(true);
+
+    const orientationCtor =
+      typeof window !== 'undefined' && 'DeviceOrientationEvent' in window
+        ? (window.DeviceOrientationEvent as DeviceOrientationEventCtor)
+        : null;
+
+    if (!orientationCtor) {
+      setIsActivatingSensor(false);
+      setSensorStatusMsg(
+        'Peramban ini tidak mendukung sensor orientasi. Gunakan penggeser manual di bawah.'
+      );
+      return;
+    }
+
+    if (typeof orientationCtor.requestPermission === 'function') {
       try {
-        const response = await anyDeviceOrientation.requestPermission();
-        if (response === 'granted') {
-          setSensorActive(true);
-          setSensorStatusMsg('Izin sensor kompas berhasil diaktifkan.');
-        } else {
-          setSensorStatusMsg('Izin sensor kompas ditolak. Gunakan penggeser simulasi arah di bawah.');
+        const response = await orientationCtor.requestPermission();
+        if (response !== 'granted') {
+          setIsActivatingSensor(false);
+          setSensorActive(false);
+          sensorActiveRef.current = false;
+          setSensorStatusMsg(
+            'Izin sensor kompas ditolak. Izinkan akses sensor gerak di pengaturan peramban.'
+          );
+          return;
         }
       } catch {
-        setSensorStatusMsg('Sensor kompas tidak tersedia pada peramban ini.');
+        setIsActivatingSensor(false);
+        setSensorStatusMsg(
+          'Gagal meminta izin sensor kompas. Pastikan halaman dibuka melalui HTTPS.'
+        );
+        return;
       }
-    } else {
-      // Snap heading directly to Qibla degree to demonstrate alignment
-      setDeviceHeading(Math.round(qiblaDegree));
-      setSensorStatusMsg('Kompas diarahkan tepat menuju sudut Kiblat (' + qiblaDegree.toFixed(1) + '°).');
     }
-  };
+
+    // Re-initialize sensor listeners cleanly
+    sensorActiveRef.current = false;
+    hasAbsoluteEventRef.current = false;
+    setSensorActive(false);
+    setSensorStatusMsg('Menginisialisasi sensor magnetometer perangkat...');
+    setSensorSessionKey(prev => prev + 1);
+
+    if (activationCheckTimerRef.current !== null) {
+      window.clearTimeout(activationCheckTimerRef.current);
+    }
+
+    activationCheckTimerRef.current = window.setTimeout(() => {
+      setIsActivatingSensor(false);
+      if (!sensorActiveRef.current) {
+        setSensorStatusMsg(
+          'Sensor magnetometer belum mengirim data. Gerakkan ponsel membentuk angka 8 atau gunakan penggeser manual jika membuka di desktop.'
+        );
+      }
+      activationCheckTimerRef.current = null;
+    }, 2500);
+  }, []);
+
+  const setManualHeading = useCallback((deg: number) => {
+    const normalized = normalizeDegrees(deg);
+    targetHeadingRef.current = normalized;
+    const rounded = Math.round(normalized) % 360;
+    lastReportedDegRef.current = rounded;
+    setDeviceHeading(rounded);
+  }, []);
 
   const handleGpsUpdate = () => {
+    // Also activate/re-initialize compass sensor when user taps Perbarui GPS
+    if (!sensorActiveRef.current) {
+      void activateCompassSensor();
+    }
     if (!navigator.geolocation) return;
     setIsLocating(true);
     navigator.geolocation.getCurrentPosition(
@@ -181,12 +366,9 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
           <div className="relative w-72 h-72 sm:w-80 sm:h-80 flex items-center justify-center">
             <svg
               viewBox="0 0 320 320"
-              className="w-full h-full drop-shadow-2xl"
-              style={{
-                transform: `rotate(${-deviceHeading}deg)`,
-                transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)'
-              }}
+              className="w-full h-full drop-shadow-2xl will-change-transform"
             >
+              <g transform={`rotate(${(-smoothRotation).toFixed(2)} 160 160)`}>
               {/* Outer Bezel */}
               <circle
                 cx="160"
@@ -304,11 +486,32 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
               {/* Center Pivot */}
               <circle cx="160" cy="160" r="10" fill="#061A14" stroke="#D4AF37" strokeWidth="3" />
               <circle cx="160" cy="160" r="3.5" fill="#D4AF37" />
+              </g>
             </svg>
           </div>
 
-          {/* Interactive Heading Control for Desktop / Manual Testing */}
-          <div className="w-full max-w-md mt-6 pt-5 border-t border-[#1B4A39] space-y-3">
+          {/* Indikator Status Sensor Aktif di bawah Kompas */}
+          <div className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#061A14]/85 border border-emerald-800/60 text-xs font-medium">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                sensorActive
+                  ? 'bg-emerald-400 animate-pulse'
+                  : isActivatingSensor
+                    ? 'bg-[#D4AF37] animate-ping'
+                    : 'bg-emerald-700'
+              }`}
+            />
+            <span className={sensorActive ? 'text-[#F7F4EB]' : 'text-[#B7C4BC]'}>
+              {sensorActive
+                ? `Sensor Magnetometer Aktif • Arah: ${deviceHeading}°`
+                : isActivatingSensor
+                  ? 'Mengaktifkan Sensor Magnetometer...'
+                  : `Mode Manual • Arah: ${deviceHeading}°`}
+            </span>
+          </div>
+
+          {/* Interactive Heading Control & Sensor Activation */}
+          <div className="w-full max-w-md mt-5 pt-4 border-t border-[#1B4A39] space-y-3">
             <div className="flex items-center justify-between text-xs text-[#B7C4BC]">
               <span>Arah Hadap Perangkat: <strong className="font-mono-tabular text-[#F7F4EB]">{deviceHeading}°</strong></span>
               <span>Target Kiblat: <strong className="font-mono-tabular text-[#D4AF37]">{qiblaDegree.toFixed(1)}°</strong></span>
@@ -319,7 +522,7 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
               min={0}
               max={359}
               value={deviceHeading}
-              onChange={e => setDeviceHeading(Number(e.target.value))}
+              onChange={e => setManualHeading(Number(e.target.value))}
               aria-label="Simulasi Putaran Arah Kompas"
               className="w-full accent-[#D4AF37] cursor-pointer h-2 rounded-lg bg-[#061A14]"
             />
@@ -328,16 +531,23 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
               <RippleButton
                 type="button"
                 rippleColor="rgba(6, 26, 20, 0.25)"
-                onClick={requestDeviceCompassPermission}
-                className="w-full min-h-[42px] px-3 sm:px-4 py-2 rounded-xl bg-[#D4AF37] text-[#061A14] font-semibold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 hover:bg-[#E5C76B] transition-colors cursor-pointer whitespace-nowrap"
+                onClick={activateCompassSensor}
+                disabled={isActivatingSensor}
+                className="w-full min-h-[42px] px-3 sm:px-4 py-2 rounded-xl bg-[#D4AF37] text-[#061A14] font-semibold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 hover:bg-[#E5C76B] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-75"
               >
-                <Smartphone className="w-4 h-4 shrink-0" />
-                <span className="truncate">Arahkan Tepat ke Kiblat ({qiblaDegree.toFixed(0)}°)</span>
+                <Radio className={`w-4 h-4 shrink-0 ${isActivatingSensor ? 'animate-pulse' : ''}`} />
+                <span className="truncate">
+                  {isActivatingSensor
+                    ? 'Mengaktifkan Sensor...'
+                    : sensorActive
+                      ? 'Kalibrasi Ulang Sensor Kompas'
+                      : 'Aktifkan Sensor Kompas'}
+                </span>
               </RippleButton>
 
               <RippleButton
                 type="button"
-                onClick={() => setDeviceHeading(0)}
+                onClick={() => setManualHeading(0)}
                 className="min-h-[42px] px-3 sm:px-4 py-2 rounded-xl bg-[#10362A] border border-[#1B4A39] hover:border-[#D4AF37] text-[11px] sm:text-xs font-medium text-[#EAE3D2] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
@@ -396,7 +606,9 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
               </div>
               <div className="flex items-center justify-between pt-1 border-t border-[#1B4A39]">
                 <span className="text-[#B7C4BC]">Status Sensor:</span>
-                <span className="text-[#EAE3D2]">{sensorActive ? 'Sensor Perangkat Aktif' : 'Mode Simulasi & Kalkulasi'}</span>
+                <span className={sensorActive ? 'text-emerald-300 font-semibold' : 'text-[#EAE3D2]'}>
+                  {sensorActive ? `Sensor Magnetometer Aktif (${deviceHeading}°)` : 'Mode Simulasi & Kalkulasi'}
+                </span>
               </div>
             </div>
 
