@@ -1,0 +1,97 @@
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+export const supabase: SupabaseClient = createClient(
+  supabaseUrl || 'https://placeholder.supabase.co',
+  supabaseAnonKey || 'placeholder-anon-key',
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true
+    }
+  }
+);
+
+/**
+ * Sanitizes a WhatsApp number strictly to digits and normalizes Indonesian 08xx prefixes to 628xx.
+ */
+export function sanitizeWhatsAppNumber(raw?: string | null): string {
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) {
+    return `62${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+/**
+ * Sanitizes a telephone number for safe tel: href links.
+ */
+export function sanitizeTelNumber(raw?: string | null): string {
+  if (!raw) return '';
+  const cleaned = raw.replace(/[^\d+]/g, '');
+  return cleaned;
+}
+
+/**
+ * Validates that an external URL uses safe http: or https: protocols only.
+ */
+export function isSafeHttpUrl(url?: string | null): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Translates common Supabase auth, PostgREST, and network errors into clear Indonesian messages.
+ */
+export function formatSupabaseError(err: unknown, fallback = 'Terjadi kendala koneksi ke server. Silakan coba lagi.'): string {
+  const rawMessage =
+    typeof err === 'string'
+      ? err
+      : err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+        ? (err as { message: string }).message
+        : '';
+
+  const lower = rawMessage.toLowerCase();
+
+  if (!rawMessage) return fallback;
+  if (lower.includes('invalid login credentials')) {
+    return 'Email atau kata sandi tidak sesuai. Silakan periksa kembali.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Email Anda belum dikonfirmasi. Silakan cek kotak masuk email untuk verifikasi terlebih dahulu.';
+  }
+  if (lower.includes('user already registered') || lower.includes('already been registered')) {
+    return 'Alamat email ini sudah terdaftar. Silakan masuk dengan akun Anda.';
+  }
+  if (lower.includes('password should be at least')) {
+    return 'Kata sandi minimal harus terdiri dari 6 karakter.';
+  }
+  if (lower.includes('unable to validate email') || lower.includes('invalid email')) {
+    return 'Format alamat email tidak valid. Contoh: nama@email.com';
+  }
+  if (lower.includes('rate limit') || lower.includes('too many requests')) {
+    return 'Terlalu banyak percobaan dalam waktu singkat. Mohon tunggu beberapa saat lalu coba lagi.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('fetch failed')) {
+    return 'Tidak dapat terhubung ke server SERANU. Periksa koneksi internet Anda.';
+  }
+  if (lower.includes('permission denied') || lower.includes('row-level security')) {
+    return 'Akses data belum diizinkan pada server. Pastikan Anda sudah masuk dengan akun terdaftar.';
+  }
+  if (lower.includes('bucket not found')) {
+    return 'Penyimpanan bukti transfer (seranu-proofs) belum tersedia di server.';
+  }
+  return rawMessage || fallback;
+}

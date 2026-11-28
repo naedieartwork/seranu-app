@@ -1,0 +1,33 @@
+{
+  "id": "./",
+  "name": "SERANU",
+  "short_name": "SERANU",
+  "description": "SERANU (Ruang Ibadah Nusantara) - Aplikasi Islami modern untuk jadwal salat, Al-Qur'an 30 Juz & Murottal, kompas kiblat, doa harian, dan pustaka panduan ibadah.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#022c22",
+  "background_color": "#022c22",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "./pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

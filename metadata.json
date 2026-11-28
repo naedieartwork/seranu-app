@@ -1,0 +1,10 @@
+{
+  "name": "Saku Santri",
+  "description": "Aplikasi Islami modern untuk umat Muslim dan komunitas pesantren di Indonesia: Jadwal Salat Kemenag RI, Al-Qur'an 30 Juz & Murottal, Kompas Kiblat, dan Pustaka Panduan Ibadah.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,253 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-arabic: 'Amiri', 'Traditional Arabic', serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --nav-scrim-rgb: 6, 26, 20;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #061A14;
+    color: #F7F4EB;
+    overflow-x: hidden;
+  }
+}
+
+/* Keep Leaflet markers and popups upright at any 360-degree map bearing */
+.seranu-upright-pin {
+  transform: rotate(var(--seranu-map-bearing, 0deg));
+  transform-origin: center center;
+  transition: transform 120ms linear;
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip-container {
+  transform: rotate(var(--seranu-map-bearing, 0deg));
+  transform-origin: center center;
+}
+
+.font-arabic {
+  font-family: var(--font-arabic);
+  line-height: 2.15;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars for Deep Emerald theme */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #061A14;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #164233;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #D4AF37;
+}
+
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes seranu-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.seranu-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(16, 54, 42, 0.75) 25%,
+    rgba(27, 74, 57, 0.95) 50%,
+    rgba(16, 54, 42, 0.75) 75%
+  );
+  background-size: 200% 100%;
+  animation: seranu-shimmer 1.75s ease-in-out infinite;
+}
+
+/* Seamless deep vertical gradient scrim extending 64px above the bottom navigation bar */
+.seranu-bottom-nav-scrim {
+  background: linear-gradient(
+    to top,
+    rgba(var(--nav-scrim-rgb), 1) 0%,
+    rgba(var(--nav-scrim-rgb), 0.99) calc(100% - 64px),
+    rgba(var(--nav-scrim-rgb), 0.85) calc(100% - 50px),
+    rgba(var(--nav-scrim-rgb), 0.52) calc(100% - 34px),
+    rgba(var(--nav-scrim-rgb), 0.24) calc(100% - 18px),
+    rgba(var(--nav-scrim-rgb), 0.08) calc(100% - 8px),
+    rgba(var(--nav-scrim-rgb), 0) 100%
+  );
+}
+
+/* ==========================================================================
+   TEMA 'MALAM SYAHDU' (Maghrib -> Fajr Automatic & Manual Night Palette)
+   Palet warna lebih redup, teduh, dan hangat dengan aksen ambar/emas temaram
+   ========================================================================== */
+html.theme-malam-syahdu {
+  --nav-scrim-rgb: 7, 6, 5;
+}
+
+html.theme-malam-syahdu body {
+  background-color: #070605;
+  color: #EFE4D0;
+  transition: background-color 0.55s ease, color 0.55s ease;
+}
+
+html.theme-malam-syahdu ::-webkit-scrollbar-track {
+  background: #070605;
+}
+
+html.theme-malam-syahdu ::-webkit-scrollbar-thumb {
+  background: #2C2217;
+}
+
+html.theme-malam-syahdu ::-webkit-scrollbar-thumb:hover {
+  background: #CA9E42;
+}
+
+/* 1. Deepest Canvas & Header / Bottom Bar Surfaces */
+html.theme-malam-syahdu .bg-\[\#061A14\] {
+  background-color: #070605 !important;
+}
+html.theme-malam-syahdu .bg-\[\#061A14\]\/90 {
+  background-color: rgba(7, 6, 5, 0.93) !important;
+}
+html.theme-malam-syahdu .bg-\[\#061A14\]\/80,
+html.theme-malam-syahdu .bg-\[\#061A14\]\/75,
+html.theme-malam-syahdu .bg-\[\#061A14\]\/70 {
+  background-color: rgba(7, 6, 5, 0.84) !important;
+}
+html.theme-malam-syahdu .bg-\[\#08221A\]\/95,
+html.theme-malam-syahdu .bg-\[\#082018\]\/95,
+html.theme-malam-syahdu .bg-\[\#071D16\],
+html.theme-malam-syahdu .bg-\[\#081E17\] {
+  background-color: rgba(12, 10, 8, 0.96) !important;
+}
+
+/* 2. Primary Card Surfaces (Warm Umber-Espresso Night) */
+html.theme-malam-syahdu .bg-\[\#0B2920\] {
+  background-color: #100D0A !important;
+}
+html.theme-malam-syahdu .bg-\[\#0D3025\],
+html.theme-malam-syahdu .bg-\[\#0D3226\],
+html.theme-malam-syahdu .bg-\[\#0E3125\],
+html.theme-malam-syahdu .bg-\[\#0E3126\],
+html.theme-malam-syahdu .bg-\[\#0E3227\],
+html.theme-malam-syahdu .bg-\[\#0E3326\],
+html.theme-malam-syahdu .bg-\[\#0D2E23\] {
+  background-color: #14100C !important;
+}
+
+/* 3. Secondary / Interactive Surfaces */
+html.theme-malam-syahdu .bg-\[\#10362A\],
+html.theme-malam-syahdu .bg-\[\#113C2E\],
+html.theme-malam-syahdu .bg-\[\#123D2F\],
+html.theme-malam-syahdu .bg-\[\#133B2D\] {
+  background-color: #18130E !important;
+}
+html.theme-malam-syahdu .bg-\[\#10362A\]\/95,
+html.theme-malam-syahdu .bg-\[\#10362A\]\/85,
+html.theme-malam-syahdu .bg-\[\#10362A\]\/80 {
+  background-color: rgba(24, 19, 14, 0.92) !important;
+}
+
+/* 4. Elevated Interactive Surfaces */
+html.theme-malam-syahdu .bg-\[\#154636\],
+html.theme-malam-syahdu .bg-\[\#154837\],
+html.theme-malam-syahdu .bg-\[\#164233\],
+html.theme-malam-syahdu .bg-\[\#164636\],
+html.theme-malam-syahdu .bg-\[\#164A38\],
+html.theme-malam-syahdu .bg-\[\#174D3B\],
+html.theme-malam-syahdu .bg-\[\#18523F\] {
+  background-color: #211911 !important;
+}
+
+/* 5. Gradient Stops for Cards & Headers in Malam Syahdu */
+html.theme-malam-syahdu .from-\[\#061A14\] {
+  --tw-gradient-from: #070605 !important;
+}
+html.theme-malam-syahdu .via-\[\#061A14\]\/75 {
+  --tw-gradient-via: rgba(7, 6, 5, 0.8) !important;
+}
+html.theme-malam-syahdu .to-\[\#061A14\]\/40 {
+  --tw-gradient-to: rgba(7, 6, 5, 0.48) !important;
+}
+html.theme-malam-syahdu .from-\[\#123D2F\],
+html.theme-malam-syahdu .from-\[\#164A38\],
+html.theme-malam-syahdu .from-\[\#174D3B\] {
+  --tw-gradient-from: #1C150F !important;
+}
+html.theme-malam-syahdu .via-\[\#0E3126\],
+html.theme-malam-syahdu .via-\[\#10362A\],
+html.theme-malam-syahdu .via-\[\#123D2F\] {
+  --tw-gradient-via: #14100C !important;
+}
+html.theme-malam-syahdu .to-\[\#0A241C\],
+html.theme-malam-syahdu .to-\[\#0B2920\],
+html.theme-malam-syahdu .to-\[\#0D2E23\] {
+  --tw-gradient-to: #0D0A08 !important;
+}
+html.theme-malam-syahdu .from-\[\#1C5E48\] {
+  --tw-gradient-from: #2A2016 !important;
+}
+html.theme-malam-syahdu .via-\[\#164A38\] {
+  --tw-gradient-via: #211911 !important;
+}
+html.theme-malam-syahdu .to-\[\#113C2E\] {
+  --tw-gradient-to: #17120D !important;
+}
+
+/* 6. Borders & Dividers (Warm Bronze-Umber Borders) */
+html.theme-malam-syahdu .border-\[\#1B4A39\],
+html.theme-malam-syahdu .border-\[\#1D523F\],
+html.theme-malam-syahdu .border-\[\#1F5340\] {
+  border-color: #2B2117 !important;
+}
+
+/* 7. Warmed & Dimmed Typography for Night Reading Comfort */
+html.theme-malam-syahdu .text-\[\#F7F4EB\] {
+  color: #EFE4D0 !important;
+}
+html.theme-malam-syahdu .text-\[\#EAE3D2\] {
+  color: #DBCBB2 !important;
+}
+html.theme-malam-syahdu .text-\[\#B7C4BC\] {
+  color: #AD9E89 !important;
+}
+html.theme-malam-syahdu .text-\[\#D4AF37\] {
+  color: #D2A84B !important;
+}
+html.theme-malam-syahdu .seranu-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(24, 19, 14, 0.78) 25%,
+    rgba(38, 29, 20, 0.95) 50%,
+    rgba(24, 19, 14, 0.78) 75%
+  );
+  background-size: 200% 100%;
+}
+
