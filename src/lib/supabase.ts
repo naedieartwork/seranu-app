@@ -25,7 +25,7 @@ function normalizeSupabaseKey(raw: unknown): string {
   return raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
 }
 
-const DEFAULT_SUPABASE_URL = 'https://dgdbqpcujfymiisnzzso.supabase.co';
+const DEFAULT_SUPABASE_URL = 'https://dgdbqpcujfymiqsnzzso.supabase.co';
 const envRecord = import.meta.env as Record<string, string | undefined>;
 
 const supabaseUrl =
