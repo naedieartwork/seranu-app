@@ -23,7 +23,24 @@ type SensorSourceType =
   | 'deviceorientationabsolute'
   | 'webkit-compass'
   | 'deviceorientation-absolute'
+  | 'deviceorientation-relative'
   | null;
+
+const SENSOR_PRIORITY: Record<Exclude<SensorSourceType, null>, number> = {
+  'absolute-orientation-sensor': 4,
+  deviceorientationabsolute: 3,
+  'webkit-compass': 3,
+  'deviceorientation-absolute': 2,
+  'deviceorientation-relative': 1
+};
+
+const SENSOR_MODE_SHORT_LABELS: Record<Exclude<SensorSourceType, null>, string> = {
+  'absolute-orientation-sensor': 'AbsoluteSensor',
+  deviceorientationabsolute: 'OrientationAbsolute',
+  'webkit-compass': 'WebkitCompass',
+  'deviceorientation-absolute': 'OrientationAbsolute',
+  'deviceorientation-relative': 'DeviceOrientation'
+};
 
 interface AbsoluteOrientationSensorLike extends EventTarget {
   readonly quaternion?: number[] | null;
@@ -97,7 +114,8 @@ const SENSOR_SOURCE_LABELS: Record<Exclude<SensorSourceType, null>, string> = {
   'absolute-orientation-sensor': 'AbsoluteOrientationSensor (60Hz)',
   deviceorientationabsolute: 'Magnetometer Absolut Android',
   'webkit-compass': 'Kompas Magnetik iOS',
-  'deviceorientation-absolute': 'Orientasi Absolut Perangkat'
+  'deviceorientation-absolute': 'Orientasi Absolut Perangkat',
+  'deviceorientation-relative': 'Sensor Orientasi Perangkat (Fallback TWA)'
 };
 
 export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity }) => {
@@ -107,16 +125,19 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
   const [dialRotation, setDialRotation] = useState<number>(0);
   const [sensorActive, setSensorActive] = useState<boolean>(false);
   const [sensorBlocked, setSensorBlocked] = useState<boolean>(false);
+  const [sensorErrorName, setSensorErrorName] = useState<string | null>(null);
   const [sensorSource, setSensorSource] = useState<SensorSourceType>(null);
   const [isActivatingSensor, setIsActivatingSensor] = useState<boolean>(false);
   const [sensorStatusMsg, setSensorStatusMsg] = useState<string>(
-    'Ketuk "Aktifkan Kompas" untuk memulai pembacaan sensor magnetometer secara real-time.'
+    'Ketuk kompas atau tombol "Aktifkan Sensor Kompas" untuk memulai pembacaan sensor.'
   );
   const [isLocating, setIsLocating] = useState<boolean>(false);
 
   const sensorSourceRef = useRef<SensorSourceType>(null);
-  const hasAbsoluteEventRef = useRef<boolean>(false);
   const sensorActiveRef = useRef<boolean>(false);
+  const hasUserGestureTriggeredRef = useRef<boolean>(false);
+  const sensorStartTimestampRef = useRef<number>(0);
+  const sensorErrorNameRef = useRef<string | null>(null);
   const targetHeadingRef = useRef<number>(0);
   const continuousHeadingRef = useRef<number>(0);
   const lastReportedDegRef = useRef<number>(0);
@@ -188,26 +209,26 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
     (rawHeading: number, source: Exclude<SensorSourceType, null>) => {
       if (!Number.isFinite(rawHeading)) return;
 
-      // Once AbsoluteOrientationSensor is streaming, ignore fallback event streams
-      if (
-        sensorSourceRef.current === 'absolute-orientation-sensor' &&
-        source !== 'absolute-orientation-sensor'
-      ) {
+      // Enforce strict priority hierarchy: higher-priority absolute sensors never get overwritten by lower fallbacks
+      const currentSource = sensorSourceRef.current;
+      if (currentSource && SENSOR_PRIORITY[source] < SENSOR_PRIORITY[currentSource]) {
         return;
       }
 
       const normalized = normalizeDegrees(rawHeading);
       targetHeadingRef.current = normalized;
 
-      if (!sensorActiveRef.current || sensorSourceRef.current !== source) {
+      if (!sensorActiveRef.current || currentSource !== source) {
         const isFirstLock = !sensorActiveRef.current;
         sensorActiveRef.current = true;
         sensorSourceRef.current = source;
+        sensorErrorNameRef.current = null;
         setSensorActive(true);
         setSensorBlocked(false);
+        setSensorErrorName(null);
         setIsActivatingSensor(false);
         setSensorSource(source);
-        setSensorStatusMsg(`${SENSOR_SOURCE_LABELS[source]} aktif dan membaca arah magnetik sejati.`);
+        setSensorStatusMsg(`${SENSOR_SOURCE_LABELS[source]} aktif dan membaca arah kompas.`);
 
         if (diagnosticTimerRef.current !== null) {
           window.clearTimeout(diagnosticTimerRef.current);
@@ -233,11 +254,14 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
 
       sensorActiveRef.current = false;
       sensorSourceRef.current = null;
-      hasAbsoluteEventRef.current = false;
+      sensorErrorNameRef.current = null;
+      sensorStartTimestampRef.current = Date.now();
       setSensorActive(false);
       setSensorSource(null);
+      setSensorErrorName(null);
 
       if (fromUserGesture) {
+        hasUserGestureTriggeredRef.current = true;
         setIsActivatingSensor(true);
         setSensorBlocked(false);
         setSensorStatusMsg('Menginisialisasi sensor magnetometer perangkat...');
@@ -256,10 +280,12 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
 
       if (orientationCtor && typeof orientationCtor.requestPermission === 'function') {
         if (!fromUserGesture) {
+          sensorErrorNameRef.current = 'GestureRequired';
+          setSensorErrorName('GestureRequired');
           setSensorBlocked(true);
           setIsActivatingSensor(false);
           setSensorStatusMsg(
-            'Ketuk tombol "Aktifkan Kompas" untuk memberikan izin akses sensor gerak perangkat.'
+            'Ketuk kompas atau tombol "Aktifkan Sensor Kompas" untuk mengizinkan sensor gerak.'
           );
           return;
         }
@@ -267,6 +293,8 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
         try {
           const perm = await orientationCtor.requestPermission();
           if (perm !== 'granted') {
+            sensorErrorNameRef.current = 'PermissionDenied';
+            setSensorErrorName('PermissionDenied');
             setSensorBlocked(true);
             setIsActivatingSensor(false);
             setSensorStatusMsg(
@@ -274,7 +302,13 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
             );
             return;
           }
-        } catch {
+        } catch (err) {
+          const errName =
+            err && typeof err === 'object' && 'name' in err
+              ? String((err as { name?: unknown }).name || 'PermissionError')
+              : 'PermissionError';
+          sensorErrorNameRef.current = errName;
+          setSensorErrorName(errName);
           setSensorBlocked(true);
           setIsActivatingSensor(false);
           setSensorStatusMsg(
@@ -283,6 +317,54 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
           return;
         }
       }
+
+      // Always register Orientation fallback listeners FIRST so even if AbsoluteOrientationSensor throws
+      // synchronously or asynchronously (NotAllowedError / SecurityError in TWA), reading continues seamlessly!
+      const handleAbsoluteOrientation = (rawEvent: Event) => {
+        const event = rawEvent as ExtendedDeviceOrientationEvent;
+        if (typeof event.alpha !== 'number' || !Number.isFinite(event.alpha)) return;
+
+        const magneticHeading = normalizeDegrees(
+          360 - event.alpha + getScreenOrientationAngle()
+        );
+        receiveSensorReading(magneticHeading, 'deviceorientationabsolute');
+      };
+
+      const handleStandardOrientation = (rawEvent: Event) => {
+        const event = rawEvent as ExtendedDeviceOrientationEvent;
+
+        if (
+          typeof event.webkitCompassHeading === 'number' &&
+          Number.isFinite(event.webkitCompassHeading)
+        ) {
+          receiveSensorReading(event.webkitCompassHeading, 'webkit-compass');
+          return;
+        }
+
+        if (typeof event.alpha !== 'number' || !Number.isFinite(event.alpha)) return;
+
+        const heading = normalizeDegrees(360 - event.alpha + getScreenOrientationAngle());
+
+        if (event.absolute === true) {
+          receiveSensorReading(heading, 'deviceorientation-absolute');
+          return;
+        }
+
+        // TWA last-resort fallback: if no higher-priority absolute sensor produced data after 900ms
+        // (or if AbsoluteOrientationSensor failed with an error), allow standard deviceorientation alpha
+        const elapsed = Date.now() - sensorStartTimestampRef.current;
+        if (elapsed >= 900 || sensorErrorNameRef.current !== null) {
+          receiveSensorReading(heading, 'deviceorientation-relative');
+        }
+      };
+
+      window.addEventListener('deviceorientationabsolute', handleAbsoluteOrientation, true);
+      window.addEventListener('deviceorientation', handleStandardOrientation, true);
+
+      listenersCleanupRef.current = () => {
+        window.removeEventListener('deviceorientationabsolute', handleAbsoluteOrientation, true);
+        window.removeEventListener('deviceorientation', handleStandardOrientation, true);
+      };
 
       // Layer 1 (Primary for Chrome Android & TWA): window.AbsoluteOrientationSensor
       const winWithSensor = window as unknown as {
@@ -309,7 +391,7 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
 
           const onError = (ev: Event) => {
             const errEvent = ev as SensorErrorEventLike;
-            const errName = errEvent.error?.name || '';
+            const errName = errEvent.error?.name || 'SensorError';
             try {
               sensor.stop();
             } catch {
@@ -318,10 +400,13 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
             if (activeAbsSensorRef.current === sensor) {
               activeAbsSensorRef.current = null;
             }
-            if (errName === 'NotAllowedError' || errName === 'SecurityError') {
-              // Keep fallback listeners alive, mark status if no fallback succeeds
+            // Record error for diagnostic display ONLY if fallback listeners haven't locked yet,
+            // and NEVER stop the deviceorientationabsolute / deviceorientation listeners.
+            if (!sensorActiveRef.current) {
+              sensorErrorNameRef.current = errName;
+              setSensorErrorName(errName);
               setSensorStatusMsg(
-                'Akses AbsoluteOrientationSensor diblokir, mencoba fallback sensor kompas browser...'
+                `AbsoluteOrientationSensor (${errName}) — beralih otomatis ke fallback orientasi perangkat...`
               );
             }
           };
@@ -330,66 +415,30 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
           sensor.addEventListener('error', onError);
           activeAbsSensorRef.current = sensor;
           sensor.start();
-        } catch {
-          // Gracefully fall through to deviceorientationabsolute / deviceorientation
+        } catch (err) {
+          const errName =
+            err && typeof err === 'object' && 'name' in err
+              ? String((err as { name?: unknown }).name || 'SensorInitError')
+              : 'SensorInitError';
           activeAbsSensorRef.current = null;
+          if (!sensorActiveRef.current) {
+            sensorErrorNameRef.current = errName;
+            setSensorErrorName(errName);
+          }
         }
       }
 
-      // Layer 2 (Fallback): deviceorientationabsolute (Android Chrome / WebView)
-      const handleAbsoluteOrientation = (rawEvent: Event) => {
-        if (sensorSourceRef.current === 'absolute-orientation-sensor') return;
-        const event = rawEvent as ExtendedDeviceOrientationEvent;
-        if (typeof event.alpha !== 'number' || !Number.isFinite(event.alpha)) return;
-
-        hasAbsoluteEventRef.current = true;
-        const magneticHeading = normalizeDegrees(
-          360 - event.alpha + getScreenOrientationAngle()
-        );
-        receiveSensorReading(magneticHeading, 'deviceorientationabsolute');
-      };
-
-      // Layer 3 (Fallback): deviceorientation (iOS webkitCompassHeading or e.absolute === true)
-      const handleStandardOrientation = (rawEvent: Event) => {
-        if (sensorSourceRef.current === 'absolute-orientation-sensor') return;
-        const event = rawEvent as ExtendedDeviceOrientationEvent;
-
-        if (
-          typeof event.webkitCompassHeading === 'number' &&
-          Number.isFinite(event.webkitCompassHeading)
-        ) {
-          receiveSensorReading(event.webkitCompassHeading, 'webkit-compass');
-          return;
-        }
-
-        if (
-          !hasAbsoluteEventRef.current &&
-          event.absolute === true &&
-          typeof event.alpha === 'number' &&
-          Number.isFinite(event.alpha)
-        ) {
-          const magneticHeading = normalizeDegrees(
-            360 - event.alpha + getScreenOrientationAngle()
-          );
-          receiveSensorReading(magneticHeading, 'deviceorientation-absolute');
-        }
-      };
-
-      window.addEventListener('deviceorientationabsolute', handleAbsoluteOrientation, true);
-      window.addEventListener('deviceorientation', handleStandardOrientation, true);
-
-      listenersCleanupRef.current = () => {
-        window.removeEventListener('deviceorientationabsolute', handleAbsoluteOrientation, true);
-        window.removeEventListener('deviceorientation', handleStandardOrientation, true);
-      };
-
-      // Diagnostic check if no sensor produces readings within 2.5s
+      // Diagnostic check if no sensor (primary or fallback) produces readings within 2.5s
       diagnosticTimerRef.current = window.setTimeout(() => {
         setIsActivatingSensor(false);
         if (!sensorActiveRef.current) {
           setSensorBlocked(true);
+          if (!sensorErrorNameRef.current) {
+            sensorErrorNameRef.current = 'NoSensorEvent';
+            setSensorErrorName('NoSensorEvent');
+          }
           setSensorStatusMsg(
-            'Sensor magnetometer belum merespons. Ketuk "Aktifkan Kompas", izinkan Motion Sensors di pengaturan Chrome/Android, atau gerakkan ponsel membentuk angka 8.'
+            'Sensor belum mengirim data. Ketuk area kompas atau tombol "Aktifkan Sensor Kompas" dan pastikan izin Motion Sensors aktif.'
           );
         }
         diagnosticTimerRef.current = null;
@@ -405,6 +454,13 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
       teardownSensors();
     };
   }, [startCompassSensors, teardownSensors]);
+
+  // One-time user-gesture activator on first touch/click of the compass card (unblocks TWA motion sensors)
+  const handleCompassCardFirstGesture = useCallback(() => {
+    if (sensorActiveRef.current || hasUserGestureTriggeredRef.current) return;
+    hasUserGestureTriggeredRef.current = true;
+    void startCompassSensors(true);
+  }, [startCompassSensors]);
 
   const setManualHeading = useCallback((deg: number) => {
     const normalized = normalizeDegrees(deg);
@@ -500,7 +556,11 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
       {/* Main 2-Column Compass & Telemetry Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Left: Interactive SVG Qibla Compass Dial (7 cols) */}
-        <div className="lg:col-span-7 rounded-3xl bg-[#0B2920] border border-[#1B4A39] p-6 sm:p-8 flex flex-col items-center justify-center shadow-xl relative">
+        <div
+          onTouchStart={handleCompassCardFirstGesture}
+          onClick={handleCompassCardFirstGesture}
+          className="lg:col-span-7 rounded-3xl bg-[#0B2920] border border-[#1B4A39] p-6 sm:p-8 flex flex-col items-center justify-center shadow-xl relative"
+        >
           {/* Status Indicator when Aligned */}
           <div
             className={`mb-5 px-4 py-2 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition-all ${
@@ -658,7 +718,7 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
             </div>
           </div>
 
-          {/* Baris Diagnostik Real-Time Status Sensor di bawah Kompas */}
+          {/* Baris Diagnostik Real-Time Mode Sensor / Error TWA di bawah Kompas */}
           <div className="mt-4 w-full max-w-md flex flex-col items-center gap-1 text-center">
             <div className="inline-flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-2xl bg-[#061A14]/85 border border-emerald-800/60 text-[11px] sm:text-xs font-medium leading-snug">
               <span
@@ -671,18 +731,20 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
                 }`}
               />
               <span className={sensorActive ? 'text-[#F7F4EB] font-mono-tabular' : 'text-[#EAE3D2]/90'}>
-                {sensorActive
-                  ? `Sensor Aktif • Arah HP: ${deviceHeading}° • Kiblat: ${Math.round(qiblaDegree)}°`
+                {sensorActive && sensorSource
+                  ? `Mode: ${SENSOR_MODE_SHORT_LABELS[sensorSource]} • ${deviceHeading}° • Kiblat: ${Math.round(qiblaDegree)}°`
                   : isActivatingSensor
-                    ? 'Mengaktifkan sensor kompas perangkat...'
-                    : sensorBlocked
-                      ? 'Sensor diblokir browser — ketuk Aktifkan Kompas atau izinkan Motion Sensors'
-                      : `Menunggu sensor • Arah HP: ${deviceHeading}° • Kiblat: ${Math.round(qiblaDegree)}°`}
+                    ? 'Mengaktifkan sensor kompas...'
+                    : sensorErrorName
+                      ? `Error TWA: ${sensorErrorName}`
+                      : sensorBlocked
+                        ? 'Error TWA: SensorBlocked'
+                        : `Menunggu sensor • ${deviceHeading}°`}
               </span>
             </div>
-            {sensorActive && sensorSource && (
-              <span className="text-[10px] text-emerald-400/75 font-medium">
-                Sumber: {SENSOR_SOURCE_LABELS[sensorSource]}
+            {!sensorActive && (sensorBlocked || sensorErrorName) && (
+              <span className="text-[10px] text-amber-300/80">
+                Ketuk kartu kompas atau tombol Aktifkan Sensor Kompas di bawah
               </span>
             )}
           </div>
@@ -708,7 +770,8 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
               <RippleButton
                 type="button"
                 rippleColor="rgba(6, 26, 20, 0.25)"
-                onClick={() => {
+                onClick={e => {
+                  e.stopPropagation();
                   void startCompassSensors(true);
                 }}
                 disabled={isActivatingSensor}
@@ -717,10 +780,10 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
                 <Radio className={`w-4 h-4 shrink-0 ${isActivatingSensor ? 'animate-pulse' : ''}`} />
                 <span className="truncate">
                   {isActivatingSensor
-                    ? 'Mengaktifkan Kompas...'
+                    ? 'Mengaktifkan Sensor...'
                     : sensorActive
-                      ? 'Kalibrasi Ulang Kompas'
-                      : 'Aktifkan Kompas'}
+                      ? 'Kalibrasi Ulang Sensor Kompas'
+                      : 'Aktifkan Sensor Kompas'}
                 </span>
               </RippleButton>
 
