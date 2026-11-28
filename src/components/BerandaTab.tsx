@@ -68,6 +68,7 @@ import {
   QuickAccessSettingsModal
 } from './QuickAccessSettingsModal';
 import { UserAvatar } from './UserAvatar';
+import pesantrenHeaderImg from '../assets/images/pesantren_emerald_header_1795493584229.jpg';
 
 const MosqueMinimalIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg
@@ -679,7 +680,7 @@ export const BerandaTab: React.FC<BerandaTabProps> = ({
           {/* Mosque Silhouette Image & Deep Emerald Gradient Backdrop */}
           <div className="absolute inset-0 pointer-events-none">
             <img
-              src="/src/assets/images/pesantren_emerald_header_1795493584229.jpg"
+              src={pesantrenHeaderImg}
               alt="Siluet Kubah Masjid dan Ornamen Pesantren"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover opacity-30"
