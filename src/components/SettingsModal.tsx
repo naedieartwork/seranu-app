@@ -26,6 +26,7 @@ import {
   MapPin,
   LogIn,
   LogOut,
+  Power,
   Lock,
   Phone,
   Loader2,
@@ -120,6 +121,7 @@ interface SettingsModalProps {
   }) => Promise<{ ok: boolean; error?: string }>;
   onAvatarUpdated?: (avatarUrl: string | null) => void;
   onLogout?: () => void;
+  onExitApp?: () => void;
   onRequireAuth?: () => void;
 }
 
@@ -256,6 +258,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateProfile,
   onAvatarUpdated,
   onLogout,
+  onExitApp,
   onRequireAuth
 }) => {
   const isGuest = Boolean(activeUser?.isGuest);
@@ -747,17 +750,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <strong className="text-[#F7F4EB]">{cityName}</strong>
               </div>
 
-              {/* Tombol Emas Langsung: Masuk / Daftar Akun */}
-              {onLogout && (
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={onLogout}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#DFBE58] via-[#D4AF37] to-[#C29B27] hover:brightness-105 text-[#061A14] text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
-                  >
-                    <LogIn className="w-4 h-4 shrink-0 stroke-[2.2]" />
-                    <span>Masuk / Daftar Akun</span>
-                  </button>
+              {/* Tombol Emas Langsung: Masuk / Daftar Akun & Opsi Keluar Aplikasi */}
+              {(onLogout || onExitApp) && (
+                <div className="pt-1 space-y-2.5">
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={onLogout}
+                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#DFBE58] via-[#D4AF37] to-[#C29B27] hover:brightness-105 text-[#061A14] text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
+                    >
+                      <LogIn className="w-4 h-4 shrink-0 stroke-[2.2]" />
+                      <span>Masuk / Daftar Akun</span>
+                    </button>
+                  )}
+                  {onExitApp && (
+                    <button
+                      type="button"
+                      onClick={onExitApp}
+                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0B2920] hover:bg-[#10362A] border border-[#D4AF37]/40 hover:border-[#D4AF37]/70 text-[#F7F4EB] text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      <Power className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+                      <span>Keluar Aplikasi</span>
+                    </button>
+                  )}
                 </div>
               )}
             </>
@@ -962,44 +977,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </form>
 
-              {/* Tombol Keluar (Logout) dengan Konfirmasi Singkat */}
-              {onLogout && (
-                <div className="pt-2 border-t border-[#1B4A39]/80">
-                  {!isLogoutConfirmOpen ? (
+              {/* Opsi Terpisah: Keluar Aplikasi (sesi tersimpan) vs Keluar Akun / Logout */}
+              {(onExitApp || onLogout) && (
+                <div className="pt-3 border-t border-[#1B4A39]/80 space-y-2.5">
+                  {onExitApp && (
                     <button
                       type="button"
-                      onClick={() => setIsLogoutConfirmOpen(true)}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-950/40 hover:bg-rose-900/50 border border-rose-400/35 hover:border-rose-400/60 text-rose-200 hover:text-rose-100 text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
+                      onClick={onExitApp}
+                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0B2920] hover:bg-[#10362A] border border-[#D4AF37]/40 hover:border-[#D4AF37]/75 text-[#F7F4EB] text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
                     >
-                      <LogOut className="w-4 h-4 shrink-0" />
-                      <span>Keluar (Logout)</span>
+                      <Power className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+                      <span>Keluar Aplikasi</span>
                     </button>
-                  ) : (
-                    <div className="rounded-xl bg-rose-950/45 border border-rose-400/45 p-3.5 space-y-3">
-                      <p className="text-xs text-rose-100 leading-relaxed">
-                        Keluar dari akun <strong className="text-white">{displayAccountIdentifier}</strong>? Akun Anda tetap tersimpan di perangkat ini dan dapat digunakan untuk masuk kembali.
-                      </p>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setIsLogoutConfirmOpen(false)}
-                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0B2920] border border-[#1B4A39] hover:border-[#D4AF37]/50 text-xs font-semibold text-[#EAE3D2] transition-colors cursor-pointer"
-                        >
-                          Batal
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsLogoutConfirmOpen(false);
-                            onLogout();
-                          }}
-                          className="min-h-[38px] px-4 py-1.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <LogOut className="w-3.5 h-3.5" />
-                          <span>Ya, Keluar</span>
-                        </button>
+                  )}
+
+                  {onLogout && (
+                    !isLogoutConfirmOpen ? (
+                      <button
+                        type="button"
+                        onClick={() => setIsLogoutConfirmOpen(true)}
+                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-950/40 hover:bg-rose-900/50 border border-rose-400/35 hover:border-rose-400/60 text-rose-200 hover:text-rose-100 text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
+                      >
+                        <LogOut className="w-4 h-4 shrink-0" />
+                        <span>Keluar Akun (Logout)</span>
+                      </button>
+                    ) : (
+                      <div className="rounded-xl bg-rose-950/45 border border-rose-400/45 p-3.5 space-y-3">
+                        <p className="text-xs text-rose-100 leading-relaxed">
+                          Keluar dari akun <strong className="text-white">{displayAccountIdentifier}</strong>? Sesi login akan dihapus dan Anda kembali ke layar masuk.
+                        </p>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setIsLogoutConfirmOpen(false)}
+                            className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0B2920] border border-[#1B4A39] hover:border-[#D4AF37]/50 text-xs font-semibold text-[#EAE3D2] transition-colors cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsLogoutConfirmOpen(false);
+                              onLogout();
+                            }}
+                            className="min-h-[38px] px-4 py-1.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Ya, Keluar Akun</span>
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )
                   )}
                 </div>
               )}
@@ -1796,6 +1824,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
         </AccordionSection>
+
+        {/* Akses Cepat Terpisah: Keluar Aplikasi vs Keluar Akun (Logout) */}
+        {(onExitApp || (onLogout && !isGuest)) && (
+          <div className="rounded-2xl bg-[#08221A] border border-[#1B4A39] p-4 space-y-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#B7C4BC]">
+              Keluar &amp; Sesi
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {onExitApp && (
+                <button
+                  type="button"
+                  onClick={onExitApp}
+                  className="min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0B2920] hover:bg-[#10362A] border border-[#D4AF37]/40 hover:border-[#D4AF37]/75 text-left flex items-center gap-2.5 transition-all cursor-pointer"
+                >
+                  <Power className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+                  <div className="min-w-0">
+                    <span className="block text-xs font-semibold text-[#F7F4EB]">
+                      Keluar Aplikasi
+                    </span>
+                    <span className="block text-[10px] text-[#B7C4BC]">
+                      Sesi login tetap tersimpan
+                    </span>
+                  </div>
+                </button>
+              )}
+
+              {onLogout && !isGuest && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection('pengguna');
+                    setIsLogoutConfirmOpen(true);
+                    window.setTimeout(() => {
+                      sectionRefs.pengguna.current?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'start'
+                      });
+                    }, 80);
+                  }}
+                  className="min-h-[46px] px-4 py-2.5 rounded-xl bg-rose-950/35 hover:bg-rose-900/45 border border-rose-400/35 hover:border-rose-400/60 text-left flex items-center gap-2.5 transition-all cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4 shrink-0 text-rose-300" />
+                  <div className="min-w-0">
+                    <span className="block text-xs font-semibold text-rose-200">
+                      Keluar Akun (Logout)
+                    </span>
+                    <span className="block text-[10px] text-rose-200/75">
+                      Hapus sesi &amp; kembali login
+                    </span>
+                  </div>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Modal Footer */}

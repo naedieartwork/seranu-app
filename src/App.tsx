@@ -16,7 +16,7 @@ import {
   VolumeX,
   X,
   LogOut,
-  Loader2,
+  Power,
   CheckCircle2
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -55,6 +55,7 @@ import { SettingsModal, SettingsSectionId } from './components/SettingsModal';
 import { GuestGateModal } from './components/GuestGateModal';
 import { InteractiveTourOverlay } from './components/InteractiveTourOverlay';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { SplashScreen } from './components/SplashScreen';
 import {
   AdzanPlaybackState,
   playAdzanSound,
@@ -128,7 +129,10 @@ export default function App() {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSectionId | null>(null);
   const [isExitConfirmOpen, setIsExitConfirmOpen] = useState<boolean>(false);
+  const [isCloseAppConfirmOpen, setIsCloseAppConfirmOpen] = useState<boolean>(false);
+  const [isAppClosedScreenOpen, setIsAppClosedScreenOpen] = useState<boolean>(false);
   const [isGuestGateOpen, setIsGuestGateOpen] = useState<boolean>(false);
+  const exitBackTimerRef = useRef<number | null>(null);
 
   const isGuest = Boolean(activeUser?.isGuest);
   const authenticatedUserId = !isGuest && activeUser ? activeUser.id : undefined;
@@ -522,6 +526,68 @@ export default function App() {
   const handleLogout = () => {
     resetActiveSessionUi();
   };
+
+  const handleRequestCloseApp = useCallback(() => {
+    setIsSettingsModalOpen(false);
+    setIsExitConfirmOpen(false);
+    setIsCloseAppConfirmOpen(true);
+  }, []);
+
+  // Menutup jendela aplikasi Android TWA / PWA TANPA menghapus sesi login Supabase maupun localStorage
+  const exitApplication = useCallback(() => {
+    setIsCloseAppConfirmOpen(false);
+    setIsSettingsModalOpen(false);
+    setIsExitConfirmOpen(false);
+
+    // Hentikan audio yang sedang diputar di memori agar tidak terus berbunyi saat aplikasi ditutup
+    stopAdzanSound();
+    const audio = audioRef.current;
+    if (audio) {
+      try {
+        audio.pause();
+      } catch {
+        // Ignore audio pause errors
+      }
+    }
+
+    // 1. Kosongkan tumpukan riwayat navigasi agar tombol back/tutup langsung keluar dari TWA
+    try {
+      if (window.history.length > 1) {
+        window.history.go(-(window.history.length - 1));
+      }
+    } catch {
+      // Ignore history navigation errors
+    }
+
+    // 2. Tutup jendela aktivitas Android TWA / PWA
+    try {
+      window.close();
+    } catch {
+      // Ignore window.close restrictions
+    }
+
+    // 3. Cadangan apabila sistem Android menahan window.close(): tampilkan layar penutup & picu history.back() setelah 150ms
+    setIsAppClosedScreenOpen(true);
+    if (exitBackTimerRef.current !== null) {
+      window.clearTimeout(exitBackTimerRef.current);
+    }
+    exitBackTimerRef.current = window.setTimeout(() => {
+      exitBackTimerRef.current = null;
+      try {
+        window.history.back();
+      } catch {
+        // Ignore history.back errors
+      }
+    }, 150);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (exitBackTimerRef.current !== null) {
+        window.clearTimeout(exitBackTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleProceedToAuthFromGate = () => {
     resetActiveSessionUi();
@@ -1044,30 +1110,16 @@ export default function App() {
     }
   })();
 
-  if (isAuthInitializing) {
-    return (
-      <div className="min-h-screen bg-[#061A14] text-[#F7F4EB] flex flex-col items-center justify-center px-6 gap-4">
-        <div className="w-16 h-16 rounded-2xl overflow-hidden border border-[#D4AF37]/50 shadow-xl bg-[#0B2920]">
-          <img
-            src="./assets/aistudio/1795553028362_4fc77eb2.jpg"
-            alt="Logo SERANU V1.0"
-            className="w-full h-full object-cover scale-110"
-          />
-        </div>
-        <div className="flex items-center gap-2 text-xs font-semibold text-[#D4AF37]">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          <span>Menyiapkan sesi SERANU...</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!activeUser) {
-    return <AuthScreen onAuthSuccess={handleAuthSuccess} />;
-  }
-
   return (
-    <div className="min-h-screen bg-[#061A14] text-[#F7F4EB] flex flex-col">
+    <>
+      <SplashScreen isReady={!isAuthInitializing} minDurationMs={1600} />
+
+      {isAuthInitializing ? (
+        <div className="min-h-screen bg-[#022c22]" aria-hidden="true" />
+      ) : !activeUser ? (
+        <AuthScreen onAuthSuccess={handleAuthSuccess} />
+      ) : (
+        <div className="min-h-screen bg-[#061A14] text-[#F7F4EB] flex flex-col">
       {/* Sub-Page Dedicated Top Bar (Replaces Main SERANU Header on All Quick Access Sub-Pages) */}
       {!isQuranFocusActive && subPageHeader && (
         <SubPageTopBar
@@ -1189,18 +1241,12 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => {
-                if (activeUser.isGuest) {
-                  handleLogout();
-                } else {
-                  setIsExitConfirmOpen(true);
-                }
-              }}
-              aria-label={activeUser.isGuest ? 'Keluar dari Mode Tamu' : 'Keluar'}
-              title={activeUser.isGuest ? 'Keluar dari Mode Tamu' : 'Keluar'}
-              className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#0B2920] border border-[#1B4A39] hover:border-rose-400/60 text-[#D4AF37] hover:text-rose-300 flex items-center justify-center transition-all cursor-pointer shrink-0"
+              onClick={() => setIsExitConfirmOpen(true)}
+              aria-label="Opsi Keluar"
+              title="Keluar Aplikasi atau Keluar Akun"
+              className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#0B2920] border border-[#1B4A39] hover:border-[#D4AF37]/60 text-[#D4AF37] hover:text-[#E5C76B] flex items-center justify-center transition-all cursor-pointer shrink-0"
             >
-              <LogOut className="w-4 h-4" />
+              <Power className="w-4 h-4" />
             </button>
           </div>
         </header>
@@ -1595,6 +1641,7 @@ export default function App() {
           onUpdateProfile={handleUpdateProfile}
           onAvatarUpdated={handleAvatarUpdated}
           onLogout={handleLogout}
+          onExitApp={handleRequestCloseApp}
           onRequireAuth={openGuestGate}
         />
       )}
@@ -1615,14 +1662,14 @@ export default function App() {
         onClose={() => setIsTourOpen(false)}
       />
 
-      {/* Dialog Konfirmasi Keluar Akun dari Tombol Sudut Atas */}
+      {/* Dialog Pilihan Keluar dari Tombol Sudut Atas (Terpisah antara Keluar Aplikasi & Keluar Akun) */}
       <AnimatePresence>
         {isExitConfirmOpen && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center px-6"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="header-logout-title"
+            aria-labelledby="header-exit-options-title"
           >
             <motion.div
               initial={{ opacity: 0 }}
@@ -1637,21 +1684,124 @@ export default function App() {
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 8 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="relative z-10 w-full max-w-[330px] rounded-2xl bg-[#0B2920] border border-[#D4AF37]/35 p-5 shadow-2xl"
+              className="relative z-10 w-full max-w-[350px] rounded-2xl bg-[#0B2920] border border-[#D4AF37]/35 p-5 shadow-2xl space-y-4"
             >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-300 flex items-center justify-center shrink-0">
-                  <LogOut className="w-5 h-5" />
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] flex items-center justify-center shrink-0">
+                    <Power className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2
+                      id="header-exit-options-title"
+                      className="text-sm font-bold text-[#F7F4EB]"
+                    >
+                      Pilih Tindakan Keluar
+                    </h2>
+                    <p className="text-xs text-[#EAE3D2]/75 mt-0.5 leading-relaxed">
+                      Tutup jendela aplikasi atau akhiri sesi akun Anda.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsExitConfirmOpen(false)}
+                  aria-label="Tutup dialog"
+                  className="p-1.5 rounded-lg text-[#B7C4BC] hover:text-[#F7F4EB] hover:bg-[#10362A] transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {/* Opsi A: Keluar Aplikasi (netral / emas lembut — sesi login tetap tersimpan) */}
+                <button
+                  type="button"
+                  onClick={handleRequestCloseApp}
+                  className="w-full min-h-[52px] px-4 py-3 rounded-xl bg-[#071F18] hover:bg-[#10362A] border border-[#D4AF37]/45 hover:border-[#D4AF37] text-left flex items-center gap-3 transition-all cursor-pointer"
+                >
+                  <div className="w-9 h-9 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/35 text-[#D4AF37] flex items-center justify-center shrink-0">
+                    <Power className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#F7F4EB]">Keluar Aplikasi</p>
+                    <p className="text-[11px] text-[#B7C4BC] leading-snug mt-0.5">
+                      Tutup SERANU, sesi login tetap tersimpan.
+                    </p>
+                  </div>
+                </button>
+
+                {/* Opsi B: Keluar Akun / Logout (merah lembut — hapus sesi autentikasi Supabase) */}
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full min-h-[52px] px-4 py-3 rounded-xl bg-rose-950/40 hover:bg-rose-900/50 border border-rose-400/35 hover:border-rose-400/65 text-left flex items-center gap-3 transition-all cursor-pointer"
+                >
+                  <div className="w-9 h-9 rounded-lg bg-rose-500/15 border border-rose-400/35 text-rose-300 flex items-center justify-center shrink-0">
+                    <LogOut className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-rose-200">
+                      {activeUser.isGuest ? 'Keluar Mode Tamu' : 'Keluar Akun (Logout)'}
+                    </p>
+                    <p className="text-[11px] text-rose-200/75 leading-snug mt-0.5">
+                      {activeUser.isGuest
+                        ? 'Kembali ke layar masuk / pendaftaran.'
+                        : 'Hapus sesi akun & kembali ke layar login.'}
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsExitConfirmOpen(false)}
+                className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#071F18] border border-[#1B4A39] hover:border-[#D4AF37]/40 text-xs font-semibold text-[#B7C4BC] hover:text-[#F7F4EB] transition-all cursor-pointer"
+              >
+                Batal
+              </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Dialog Konfirmasi Singkat: Keluar Aplikasi (Sesi Tetap Tersimpan) */}
+      <AnimatePresence>
+        {isCloseAppConfirmOpen && (
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center px-6"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="close-app-confirm-title"
+          >
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              onClick={() => setIsCloseAppConfirmOpen(false)}
+              className="fixed inset-0 bg-[#04120E]/85 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="relative z-10 w-full max-w-[340px] rounded-2xl bg-[#0B2920] border border-[#D4AF37]/45 p-5 shadow-2xl"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] flex items-center justify-center shrink-0">
+                  <Power className="w-5 h-5" />
                 </div>
                 <div>
                   <h2
-                    id="header-logout-title"
+                    id="close-app-confirm-title"
                     className="text-sm font-bold text-[#F7F4EB]"
                   >
-                    Keluar dari SERANU?
+                    Keluar Aplikasi
                   </h2>
-                  <p className="text-xs text-[#EAE3D2]/75 mt-0.5 leading-relaxed">
-                    Sesi akun akan diakhiri dan Anda kembali ke halaman masuk.
+                  <p className="text-xs text-[#EAE3D2]/85 mt-1 leading-relaxed">
+                    Tutup aplikasi SERANU sekarang? Sesi akun Anda tetap tersimpan.
                   </p>
                 </div>
               </div>
@@ -1659,23 +1809,67 @@ export default function App() {
               <div className="mt-5 grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setIsExitConfirmOpen(false)}
+                  onClick={() => setIsCloseAppConfirmOpen(false)}
                   className="min-h-[42px] px-3 py-2 rounded-xl bg-[#071F18] border border-[#1B4A39] hover:border-[#D4AF37]/50 text-xs font-semibold text-[#EAE3D2] transition-all cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="button"
-                  onClick={handleLogout}
-                  className="min-h-[42px] px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-xs font-bold text-rose-200 transition-all cursor-pointer"
+                  onClick={exitApplication}
+                  className="min-h-[42px] px-3 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C76B] text-[#061A14] text-xs font-bold transition-all cursor-pointer"
                 >
-                  Ya, Keluar
+                  Ya, Tutup Aplikasi
                 </button>
               </div>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
-    </div>
+
+      {/* Layar Penutup Cadangan (Jika sistem Android menahan window.close()) */}
+      <AnimatePresence>
+        {isAppClosedScreenOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.22 }}
+            className="fixed inset-0 z-[200] bg-gradient-to-b from-[#04120E] via-[#061A14] to-[#020B08] flex flex-col items-center justify-center px-6 text-center"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="w-full max-w-sm rounded-3xl bg-[#0B2920]/90 border border-[#D4AF37]/35 p-7 shadow-2xl space-y-5">
+              <div className="w-16 h-16 mx-auto rounded-2xl overflow-hidden border border-[#D4AF37]/55 shadow-lg bg-[#061A14]">
+                <img
+                  src="./assets/aistudio/1795553028362_4fc77eb2.jpg"
+                  alt="SERANU"
+                  className="w-full h-full object-cover scale-110"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <h2 className="text-lg font-bold text-[#F7F4EB]">
+                  Aplikasi Ditutup
+                </h2>
+                <p className="text-xs text-[#EAE3D2]/85 leading-relaxed">
+                  Tekan tombol Back/Home untuk kembali ke layar utama. Sesi akun Anda tetap tersimpan dengan aman.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsAppClosedScreenOpen(false)}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#071F18] hover:bg-[#10362A] border border-[#D4AF37]/45 text-xs font-semibold text-[#D4AF37] hover:text-[#E5C76B] transition-all cursor-pointer"
+              >
+                Buka Kembali SERANU
+              </button>
+            </div>
+          </motion.div>
+        )}
+        </AnimatePresence>
+        </div>
+      )}
+    </>
   );
 }
