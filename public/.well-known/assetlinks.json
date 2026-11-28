@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "com.hexagomedia.seranu",
+        "sha256_cert_fingerprints": ["9B:9C:D5:8C:D8:3F:C0:FB:2F:4B:0C:67:4E:17:16:C5:C4:6D:B2:D6:4D:32:B0:1B:4D:3D:85:EA:6C:B1:E1:5C"]
+      }
+    }]
