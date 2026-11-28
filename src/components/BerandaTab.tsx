@@ -68,7 +68,6 @@ import {
   QuickAccessSettingsModal
 } from './QuickAccessSettingsModal';
 import { UserAvatar } from './UserAvatar';
-import pesantrenHeaderImg from '../assets/images/pesantren_emerald_header_1795493584229.jpg';
 
 const MosqueMinimalIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg
@@ -677,19 +676,11 @@ export const BerandaTab: React.FC<BerandaTabProps> = ({
           data-tour="beranda-prayer-card"
           className="rounded-3xl bg-[#0B2920] border border-[#D4AF37]/35 p-6 sm:p-7 shadow-xl relative overflow-hidden"
         >
-          {/* Mosque Silhouette Image & Deep Emerald Gradient Backdrop */}
+          {/* Deep Emerald Pure CSS Gradient Backdrop */}
           <div className="absolute inset-0 pointer-events-none">
-            <img
-              src={pesantrenHeaderImg}
-              alt="Siluet Kubah Masjid dan Ornamen Pesantren"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover opacity-30"
-              onError={e => {
-                (e.currentTarget as HTMLImageElement).style.display = 'none';
-              }}
-            />
-            <div className="absolute inset-0 bg-gradient-to-br from-[#123D2F]/85 via-[#0B2920]/85 to-[#061A14]/95" />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#061A14] via-[#061A14]/65 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-br from-[#022c22] via-[#064e3b] to-[#022c22]" />
+            <div className="absolute -top-16 -right-12 w-56 h-56 rounded-full bg-[#D4AF37]/10 blur-3xl" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#061A14]/90 via-transparent to-transparent" />
           </div>
 
           <div className="relative z-10">
