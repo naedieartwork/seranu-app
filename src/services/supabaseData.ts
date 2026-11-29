@@ -613,6 +613,14 @@ export function normalizePlacementPageKey(raw: string): string {
   if (cleaned === 'detail_artikel' || cleaned === 'artikel_baca') {
     return 'artikel_detail';
   }
+  if (
+    cleaned === 'kompas_kiblat' ||
+    cleaned === 'kompas_arah_kiblat' ||
+    cleaned === 'arah_kiblat' ||
+    cleaned === 'qibla'
+  ) {
+    return 'kiblat';
+  }
   return cleaned;
 }
 

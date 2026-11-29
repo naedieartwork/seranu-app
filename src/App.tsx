@@ -1426,6 +1426,7 @@ export default function App() {
               <KiblatTab
                 selectedCity={selectedCity}
                 onSelectCity={setSelectedCity}
+                majelisSyncVersion={majelisSyncVersion}
               />
             )}
 
@@ -1452,6 +1453,7 @@ export default function App() {
                 asPage
                 initialFilter="masjid"
                 selectedCity={selectedCity}
+                onSelectCity={setSelectedCity}
                 onUpdateUserCoords={(lat, lng) =>
                   setSelectedCity(prev => ({
                     ...prev,

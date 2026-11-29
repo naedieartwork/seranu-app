@@ -19,6 +19,7 @@ import {
   Minus
 } from 'lucide-react';
 import { IndonesianCity } from '../types/islamic';
+import { INDONESIAN_CITIES } from '../data/cities';
 
 export type WorshipPlaceFilter = 'masjid' | 'mushola' | 'semua';
 
@@ -37,9 +38,60 @@ interface NearbyMosqueMapModalProps {
   isOpen: boolean;
   initialFilter: 'masjid' | 'mushola';
   selectedCity: IndonesianCity;
+  onSelectCity?: (city: IndonesianCity) => void;
   onUpdateUserCoords?: (lat: number, lng: number) => void;
   onClose: () => void;
   asPage?: boolean;
+}
+
+const GPS_TIMEOUT_MS = 10000;
+const GPS_MAXIMUM_AGE_MS = 60000;
+const GPS_WATCHDOG_BUFFER_MS = 1500;
+
+interface GpsErrorState {
+  kind: 'denied' | 'timeout' | 'unavailable' | 'unsupported';
+  title: string;
+  message: string;
+}
+
+function getCurrentPositionSafe(options: PositionOptions): Promise<GeolocationPosition> {
+  return new Promise((resolve, reject) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      reject({ code: 0, message: 'Geolocation tidak didukung' });
+      return;
+    }
+
+    let settled = false;
+    const watchdogMs = (options.timeout ?? GPS_TIMEOUT_MS) + GPS_WATCHDOG_BUFFER_MS;
+    const watchdogTimer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject({ code: 3, message: 'Batas waktu deteksi lokasi habis' });
+    }, watchdogMs);
+
+    try {
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(watchdogTimer);
+          resolve(pos);
+        },
+        err => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(watchdogTimer);
+          reject(err);
+        },
+        options
+      );
+    } catch (err) {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(watchdogTimer);
+      reject(err);
+    }
+  });
 }
 
 const EMERGENCY_FALLBACK_COORDS = {
@@ -442,18 +494,24 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
   isOpen,
   initialFilter,
   selectedCity,
+  onSelectCity,
   onUpdateUserCoords,
   onClose,
   asPage = false
 }) => {
   const [activeFilter, setActiveFilter] = useState<WorshipPlaceFilter>(initialFilter);
+  const [activeCity, setActiveCity] = useState<IndonesianCity>(selectedCity);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number }>(() => ({
     lat: selectedCity.latitude || EMERGENCY_FALLBACK_COORDS.lat,
     lng: selectedCity.longitude || EMERGENCY_FALLBACK_COORDS.lng
   }));
-  const [coordsSource, setCoordsSource] = useState<'gps' | 'fallback'>('gps');
+  const [coordsSource, setCoordsSource] = useState<'gps' | 'network' | 'manual' | 'fallback'>('gps');
   const [isDetectingGps, setIsDetectingGps] = useState<boolean>(false);
+  const [gpsDetectStageLabel, setGpsDetectStageLabel] = useState<string>(
+    'Mendeteksi Titik GPS Perangkat...'
+  );
   const [gpsStatusNote, setGpsStatusNote] = useState<string | null>(null);
+  const [gpsErrorState, setGpsErrorState] = useState<GpsErrorState | null>(null);
 
   const [places, setPlaces] = useState<NearbyWorshipPlace[]>([]);
   const [isLoadingPlaces, setIsLoadingPlaces] = useState<boolean>(false);
@@ -474,6 +532,9 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const mapBearingRef = useRef<number>(0);
   const onUpdateUserCoordsRef = useRef(onUpdateUserCoords);
+  const onSelectCityRef = useRef(onSelectCity);
+  const selectedCityRef = useRef(selectedCity);
+  const gpsAttemptIdRef = useRef<number>(0);
 
   useEffect(() => {
     mapBearingRef.current = mapBearing;
@@ -484,18 +545,36 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
   }, [onUpdateUserCoords]);
 
   useEffect(() => {
+    onSelectCityRef.current = onSelectCity;
+  }, [onSelectCity]);
+
+  useEffect(() => {
+    selectedCityRef.current = selectedCity;
+    setActiveCity(selectedCity);
+  }, [selectedCity]);
+
+  useEffect(() => {
     if (isOpen) {
       setActiveFilter(initialFilter);
       setActiveRoutePlace(null);
       setGpsStatusNote(null);
+      setGpsErrorState(null);
       setMapBearing(0);
       mapBearingRef.current = 0;
       setOrientationMode('north-up');
+    } else {
+      gpsAttemptIdRef.current += 1;
+      setIsDetectingGps(false);
     }
   }, [isOpen, initialFilter]);
 
   const loadPlacesAroundCoordinates = useCallback(
-    async (lat: number, lng: number, source: 'gps' | 'fallback', preferredFilter: WorshipPlaceFilter) => {
+    async (
+      lat: number,
+      lng: number,
+      source: 'gps' | 'network' | 'manual' | 'fallback',
+      preferredFilter: WorshipPlaceFilter
+    ) => {
       setUserCoords({ lat, lng });
       setCoordsSource(source);
       setActiveRoutePlace(null);
@@ -537,62 +616,166 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
     []
   );
 
+  const applyDetectedPosition = useCallback(
+    (
+      pos: GeolocationPosition,
+      source: 'gps' | 'network',
+      preferredFilter: WorshipPlaceFilter
+    ) => {
+      setIsDetectingGps(false);
+      setGpsErrorState(null);
+      setGpsStatusNote(
+        source === 'network'
+          ? 'Sinyal GPS satelit lemah; lokasi berhasil dideteksi melalui jaringan / Wi-Fi.'
+          : null
+      );
+
+      const lat = Number(pos.coords.latitude.toFixed(6));
+      const lng = Number(pos.coords.longitude.toFixed(6));
+
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.invalidateSize();
+        mapInstanceRef.current.setView([lat, lng], 17, { animate: true });
+      }
+
+      if (onUpdateUserCoordsRef.current) {
+        onUpdateUserCoordsRef.current(lat, lng);
+      }
+
+      void loadPlacesAroundCoordinates(lat, lng, source, preferredFilter);
+    },
+    [loadPlacesAroundCoordinates]
+  );
+
   const requestRealTimeGpsLocation = useCallback(
-    (preferredFilter: WorshipPlaceFilter) => {
-      if (!navigator.geolocation) {
-        const fallbackLat = EMERGENCY_FALLBACK_COORDS.lat;
-        const fallbackLng = EMERGENCY_FALLBACK_COORDS.lng;
-        setGpsStatusNote(
-          'Perangkat tidak mendukung Geolocation API. Menampilkan lokasi fallback darurat.'
-        );
+    async (preferredFilter: WorshipPlaceFilter) => {
+      const attemptId = ++gpsAttemptIdRef.current;
+      const cityForFallback = selectedCityRef.current;
+      const fallbackLat = cityForFallback.latitude || EMERGENCY_FALLBACK_COORDS.lat;
+      const fallbackLng = cityForFallback.longitude || EMERGENCY_FALLBACK_COORDS.lng;
+
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setIsDetectingGps(false);
+        setGpsStatusNote(null);
+        setGpsErrorState({
+          kind: 'unsupported',
+          title: 'Layanan Lokasi Tidak Didukung',
+          message:
+            'Perangkat ini tidak mendukung deteksi lokasi otomatis. Silakan pilih kota secara manual untuk menampilkan masjid dan mushola terdekat.'
+        });
         void loadPlacesAroundCoordinates(fallbackLat, fallbackLng, 'fallback', preferredFilter);
         return;
       }
 
       setIsDetectingGps(true);
+      setGpsErrorState(null);
       setGpsStatusNote(null);
+      setGpsDetectStageLabel('Mencari sinyal GPS presisi...');
 
-      navigator.geolocation.getCurrentPosition(
-        pos => {
-          setIsDetectingGps(false);
-          const lat = Number(pos.coords.latitude.toFixed(6));
-          const lng = Number(pos.coords.longitude.toFixed(6));
-
-          if (mapInstanceRef.current) {
-            mapInstanceRef.current.invalidateSize();
-            mapInstanceRef.current.setView([lat, lng], 17, { animate: true });
-          }
-
-          if (onUpdateUserCoordsRef.current) {
-            onUpdateUserCoordsRef.current(lat, lng);
-          }
-
-          void loadPlacesAroundCoordinates(lat, lng, 'gps', preferredFilter);
-        },
-        err => {
-          setIsDetectingGps(false);
-          const fallbackLat = EMERGENCY_FALLBACK_COORDS.lat;
-          const fallbackLng = EMERGENCY_FALLBACK_COORDS.lng;
-          setGpsStatusNote(
-            err.code === err.PERMISSION_DENIED
-              ? 'Izin akses lokasi GPS ditolak. Menggunakan titik fallback darurat Cirebon (-6.7320, 108.5523).'
-              : 'Sinyal GPS belum terjangkau. Menggunakan titik fallback darurat (-6.7320, 108.5523).'
-          );
-          void loadPlacesAroundCoordinates(fallbackLat, fallbackLng, 'fallback', preferredFilter);
-        },
-        {
+      // Percobaan 1: GPS akurasi tinggi dengan timeout 10 detik & maximumAge 60 detik
+      try {
+        const highAccuracyPos = await getCurrentPositionSafe({
           enableHighAccuracy: true,
-          timeout: 10000,
-          maximumAge: 0
+          timeout: GPS_TIMEOUT_MS,
+          maximumAge: GPS_MAXIMUM_AGE_MS
+        });
+        if (gpsAttemptIdRef.current !== attemptId) return;
+        applyDetectedPosition(highAccuracyPos, 'gps', preferredFilter);
+        return;
+      } catch (firstErr) {
+        if (gpsAttemptIdRef.current !== attemptId) return;
+        const firstCode =
+          typeof (firstErr as { code?: number })?.code === 'number'
+            ? (firstErr as { code: number }).code
+            : 0;
+
+        // Jika izin lokasi ditolak eksplisit oleh sistem Android (code 1), hentikan segera & tampilkan aksi jelas
+        if (firstCode === 1) {
+          setIsDetectingGps(false);
+          setGpsStatusNote(null);
+          setGpsErrorState({
+            kind: 'denied',
+            title: 'Izin Lokasi Ditolak oleh Sistem',
+            message: `Akses lokasi belum diizinkan pada perangkat Android Anda. Aktifkan izin Lokasi untuk aplikasi SERANU di Pengaturan perangkat, ketuk "Coba Lagi", atau pilih kota secara manual di bawah (saat ini menampilkan area ${cityForFallback.name}).`
+          });
+          void loadPlacesAroundCoordinates(fallbackLat, fallbackLng, 'fallback', preferredFilter);
+          return;
         }
-      );
+      }
+
+      // Percobaan 2 (Fallback Otomatis): enableHighAccuracy: false agar dapat koordinat dari jaringan / Wi-Fi
+      setGpsDetectStageLabel('Mencoba lokasi via jaringan / Wi-Fi...');
+      try {
+        const networkPos = await getCurrentPositionSafe({
+          enableHighAccuracy: false,
+          timeout: GPS_TIMEOUT_MS,
+          maximumAge: GPS_MAXIMUM_AGE_MS
+        });
+        if (gpsAttemptIdRef.current !== attemptId) return;
+        applyDetectedPosition(networkPos, 'network', preferredFilter);
+        return;
+      } catch (secondErr) {
+        if (gpsAttemptIdRef.current !== attemptId) return;
+        setIsDetectingGps(false);
+        setGpsStatusNote(null);
+
+        const secondCode =
+          typeof (secondErr as { code?: number })?.code === 'number'
+            ? (secondErr as { code: number }).code
+            : 0;
+
+        if (secondCode === 1) {
+          setGpsErrorState({
+            kind: 'denied',
+            title: 'Izin Lokasi Ditolak oleh Sistem',
+            message: `Akses lokasi belum diizinkan pada perangkat Android Anda. Aktifkan izin Lokasi untuk aplikasi SERANU di Pengaturan perangkat, ketuk "Coba Lagi", atau pilih kota secara manual (saat ini menampilkan area ${cityForFallback.name}).`
+          });
+        } else if (secondCode === 3) {
+          setGpsErrorState({
+            kind: 'timeout',
+            title: 'Deteksi Lokasi Melebihi Batas Waktu',
+            message: `Sinyal GPS maupun lokasi jaringan/Wi-Fi tidak merespons dalam 10 detik. Pastikan layanan Lokasi (GPS) aktif, lalu ketuk "Coba Lagi" atau pilih kota secara manual (saat ini menampilkan area ${cityForFallback.name}).`
+          });
+        } else {
+          setGpsErrorState({
+            kind: 'unavailable',
+            title: 'Lokasi Perangkat Belum Terjangkau',
+            message: `Koordinat GPS dan jaringan belum dapat dibaca saat ini. Ketuk "Coba Lagi" atau pilih kota secara manual di bawah (saat ini menampilkan area ${cityForFallback.name}).`
+          });
+        }
+
+        void loadPlacesAroundCoordinates(fallbackLat, fallbackLng, 'fallback', preferredFilter);
+      }
     },
-    [loadPlacesAroundCoordinates]
+    [applyDetectedPosition, loadPlacesAroundCoordinates]
+  );
+
+  const handleSelectManualCity = useCallback(
+    (cityId: string) => {
+      const found = INDONESIAN_CITIES.find(c => c.id === cityId);
+      if (!found) return;
+      gpsAttemptIdRef.current += 1;
+      setIsDetectingGps(false);
+      setGpsErrorState(null);
+      setActiveCity(found);
+      selectedCityRef.current = found;
+      if (onSelectCityRef.current) {
+        onSelectCityRef.current(found);
+      }
+      setGpsStatusNote(
+        `Menampilkan masjid & mushola di wilayah ${found.name}, ${found.province} (pilihan manual).`
+      );
+      void loadPlacesAroundCoordinates(found.latitude, found.longitude, 'manual', activeFilter);
+    },
+    [activeFilter, loadPlacesAroundCoordinates]
   );
 
   useEffect(() => {
     if (!isOpen) return;
-    requestRealTimeGpsLocation(initialFilter);
+    void requestRealTimeGpsLocation(initialFilter);
+    return () => {
+      gpsAttemptIdRef.current += 1;
+    };
   }, [isOpen, initialFilter, requestRealTimeGpsLocation]);
 
   // Initialize Leaflet Map instance (100% worker-free) with Super Zoom (maxNativeZoom: 19, maxZoom: 22) and rotation-aware panning
@@ -1084,7 +1267,7 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
   };
 
   const handleRefreshGps = () => {
-    requestRealTimeGpsLocation(activeFilter);
+    void requestRealTimeGpsLocation(activeFilter);
   };
 
   if (!isOpen) return null;
@@ -1116,10 +1299,12 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
           <div className="min-w-0 space-y-1">
             <div className="text-xs font-semibold text-[#D4AF37] font-mono-tabular">
               {isDetectingGps
-                ? 'Mendeteksi Titik GPS Perangkat...'
+                ? gpsDetectStageLabel
                 : coordsSource === 'gps'
                 ? `Titik GPS Anda: ${userCoords.lat.toFixed(5)}, ${userCoords.lng.toFixed(5)}`
-                : `Lokasi Wilayah: ${selectedCity.name} (${userCoords.lat.toFixed(4)}, ${userCoords.lng.toFixed(4)})`}
+                : coordsSource === 'network'
+                ? `Lokasi Jaringan/Wi-Fi: ${userCoords.lat.toFixed(5)}, ${userCoords.lng.toFixed(5)}`
+                : `Lokasi Wilayah: ${activeCity.name} (${userCoords.lat.toFixed(4)}, ${userCoords.lng.toFixed(4)})`}
             </div>
             <h2 className="text-xl sm:text-2xl font-extrabold text-[#F7F4EB] leading-snug">
               Peta Masjid &amp; Mushola Terdekat
@@ -1129,24 +1314,86 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleRefreshGps}
-            disabled={isDetectingGps || isLoadingPlaces}
-            title="Perbarui Titik GPS Perangkat"
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-br from-[#DFBE58] via-[#D4AF37] to-[#B89225] hover:brightness-105 text-[#061A14] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 shadow-md self-start sm:self-center"
-          >
-            <Navigation
-              className={`w-4 h-4 shrink-0 stroke-[2.2] ${
-                isDetectingGps || isLoadingPlaces ? 'animate-spin' : ''
-              }`}
-            />
-            <span>{isDetectingGps ? 'Membaca GPS...' : 'Perbarui Titik GPS'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
+            <select
+              value={activeCity.id}
+              onChange={e => handleSelectManualCity(e.target.value)}
+              aria-label="Pilih Kota Manual untuk Pencarian Masjid"
+              className="min-h-[42px] max-w-[190px] px-3 py-2 rounded-xl bg-[#0B2920] border border-[#1B4A39] focus:border-[#D4AF37] text-xs font-semibold text-[#F7F4EB] outline-none cursor-pointer truncate"
+            >
+              {INDONESIAN_CITIES.map(city => (
+                <option key={city.id} value={city.id} className="bg-[#061A14] text-[#F7F4EB]">
+                  {city.name}, {city.province}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={handleRefreshGps}
+              disabled={isDetectingGps}
+              title="Perbarui Titik GPS Perangkat"
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-br from-[#DFBE58] via-[#D4AF37] to-[#B89225] hover:brightness-105 disabled:opacity-75 text-[#061A14] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 shadow-md"
+            >
+              <Navigation
+                className={`w-4 h-4 shrink-0 stroke-[2.2] ${
+                  isDetectingGps ? 'animate-spin' : ''
+                }`}
+              />
+              <span>{isDetectingGps ? 'Membaca GPS...' : 'Perbarui Titik GPS'}</span>
+            </button>
+          </div>
         </header>
       )}
 
-      {gpsStatusNote && (
+      {gpsErrorState && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-[#10362A] border border-[#D4AF37]/55 p-4 space-y-3 shadow-md"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-[#D4AF37] shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1">
+              <p className="text-xs sm:text-sm font-bold text-[#FFE57F]">
+                {gpsErrorState.title}
+              </p>
+              <p className="text-xs text-[#EAE3D2]/90 leading-relaxed">
+                {gpsErrorState.message}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+            <button
+              type="button"
+              onClick={handleRefreshGps}
+              disabled={isDetectingGps}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C76B] disabled:opacity-65 text-[#061A14] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-sm"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isDetectingGps ? 'animate-spin' : ''}`} />
+              <span>Coba Lagi</span>
+            </button>
+
+            <div className="flex-1 min-w-[200px] flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-[#D4AF37] shrink-0" />
+              <select
+                value={activeCity.id}
+                onChange={e => handleSelectManualCity(e.target.value)}
+                aria-label="Pilih Kota Manual"
+                className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl bg-[#061A14] border border-[#1B4A39] focus:border-[#D4AF37] text-xs font-semibold text-[#F7F4EB] outline-none cursor-pointer truncate"
+              >
+                {INDONESIAN_CITIES.map(city => (
+                  <option key={city.id} value={city.id} className="bg-[#061A14] text-[#F7F4EB]">
+                    Pilih Kota: {city.name}, {city.province}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {gpsStatusNote && !gpsErrorState && (
         <div className="px-4 py-3 rounded-2xl bg-[#10362A] border border-[#D4AF37]/45 text-xs text-[#E5C76B] flex items-center gap-2.5 shadow-sm">
           <AlertCircle className="w-4 h-4 text-[#D4AF37] shrink-0" />
           <span>{gpsStatusNote}</span>
@@ -1611,10 +1858,12 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
               </h1>
               <p className="text-[11px] sm:text-xs text-[#D4AF37] font-mono-tabular truncate mt-0.5">
                 {isDetectingGps
-                  ? 'Mendeteksi Titik GPS Perangkat...'
+                  ? gpsDetectStageLabel
                   : coordsSource === 'gps'
                   ? `Titik GPS Anda: ${userCoords.lat.toFixed(5)}, ${userCoords.lng.toFixed(5)}`
-                  : `Lokasi Fallback: ${userCoords.lat.toFixed(4)}, ${userCoords.lng.toFixed(4)}`}
+                  : coordsSource === 'network'
+                  ? `Lokasi Jaringan/Wi-Fi: ${userCoords.lat.toFixed(5)}, ${userCoords.lng.toFixed(5)}`
+                  : `Lokasi Wilayah: ${activeCity.name} (${userCoords.lat.toFixed(4)}, ${userCoords.lng.toFixed(4)})`}
               </p>
             </div>
           </div>
@@ -1622,13 +1871,13 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
           <button
             type="button"
             onClick={handleRefreshGps}
-            disabled={isDetectingGps || isLoadingPlaces}
+            disabled={isDetectingGps}
             title="Perbarui Titik GPS Perangkat"
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0B2920] border border-[#D4AF37]/40 hover:border-[#D4AF37] text-xs font-semibold text-[#D4AF37] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0B2920] border border-[#D4AF37]/40 hover:border-[#D4AF37] disabled:opacity-70 text-xs font-semibold text-[#D4AF37] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
           >
             <Navigation
               className={`w-3.5 h-3.5 shrink-0 ${
-                isDetectingGps || isLoadingPlaces ? 'animate-spin' : ''
+                isDetectingGps ? 'animate-spin' : ''
               }`}
             />
             <span className="hidden sm:inline">

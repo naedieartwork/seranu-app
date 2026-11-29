@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   MapPin,
@@ -10,12 +10,14 @@ import {
 import { IndonesianCity } from '../types/islamic';
 import { INDONESIAN_CITIES } from '../data/cities';
 import { calculateDistanceToKaabaKm, calculateQiblaBearing } from '../utils/islamicUtils';
-import { MajelisPartnerSlot } from './MajelisPartnerSlot';
+import { InFeedPartnerBanner } from './InFeedPartnerBanner';
+import { useActiveMajelisPartners } from './MajelisPartnerSlot';
 import { RippleButton } from './RippleButton';
 
 interface KiblatTabProps {
   selectedCity: IndonesianCity;
   onSelectCity: (city: IndonesianCity) => void;
+  majelisSyncVersion?: number;
 }
 
 type SensorSourceType =
@@ -118,7 +120,29 @@ const SENSOR_SOURCE_LABELS: Record<Exclude<SensorSourceType, null>, string> = {
   'deviceorientation-relative': 'Sensor Orientasi Perangkat (Fallback TWA)'
 };
 
-export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity }) => {
+export const KiblatTab: React.FC<KiblatTabProps> = ({
+  selectedCity,
+  onSelectCity,
+  majelisSyncVersion = 0
+}) => {
+  // Mitra Resmi aktif untuk halaman Kompas Kiblat (placement_pages: 'kiblat')
+  const activePartners = useActiveMajelisPartners(majelisSyncVersion);
+  const kiblatRowPartners = useMemo(() => {
+    const matched = activePartners.filter(partner => {
+      if (partner.placementPages.includes('kiblat')) return true;
+      return (
+        partner.displayModel === 'baris' &&
+        (partner.placementPages.includes('all') || partner.placementPages.includes('semua'))
+      );
+    });
+    return matched.sort((a, b) => {
+      const aExplicitBaris = a.placementPages.includes('kiblat') && a.displayModel === 'baris' ? 0 : 1;
+      const bExplicitBaris = b.placementPages.includes('kiblat') && b.displayModel === 'baris' ? 0 : 1;
+      if (aExplicitBaris !== bExplicitBaris) return aExplicitBaris - bExplicitBaris;
+      return a.sortOrder - b.sortOrder;
+    });
+  }, [activePartners]);
+
   // Normalized integer heading (0..359) for UI readouts & alignment calculation
   const [deviceHeading, setDeviceHeading] = useState<number>(0);
   // Continuous unwrapped angle (can exceed 0..360) for smooth CSS rotation without 0°/360° jumps
@@ -474,14 +498,6 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
 
   return (
     <div className="space-y-5 pb-10">
-      {/* Slot Banner Mitra Dinamis dari Supabase majelis_partners (page: kiblat) */}
-      <MajelisPartnerSlot
-        page="kiblat"
-        model="auto"
-        preferredModel="tunggal"
-        frameless
-      />
-
       {/* Header Section menyatu langsung dengan kanvas utama */}
       <header className="space-y-4">
         <div className="min-w-0 space-y-1.5">
@@ -526,13 +542,14 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
       </header>
 
       {/* Main 2-Column Compass & Telemetry Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Interactive SVG Qibla Compass Dial (7 cols) */}
-        <div
-          onTouchStart={handleCompassCardFirstGesture}
-          onClick={handleCompassCardFirstGesture}
-          className="lg:col-span-7 rounded-3xl bg-[#0B2920] border border-[#1B4A39] p-6 sm:p-8 flex flex-col items-center justify-center shadow-xl relative"
-        >
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: Interactive SVG Qibla Compass Dial + Row-Style Partner List (7 cols) */}
+        <div className="lg:col-span-7 flex flex-col gap-5">
+          <div
+            onTouchStart={handleCompassCardFirstGesture}
+            onClick={handleCompassCardFirstGesture}
+            className="rounded-3xl bg-[#0B2920] border border-[#1B4A39] p-6 sm:p-8 flex flex-col items-center justify-center shadow-xl relative"
+          >
           {/* Status Indicator when Aligned */}
           <div
             className={`mb-5 px-4 py-2 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition-all ${
@@ -773,6 +790,23 @@ export const KiblatTab: React.FC<KiblatTabProps> = ({ selectedCity, onSelectCity
               </RippleButton>
             </div>
           </div>
+          </div>
+
+          {/* Daftar Mitra Resmi Model Baris (placement_pages: 'kiblat') */}
+          {kiblatRowPartners.length > 0 && (
+            <section
+              aria-label="Mitra Resmi Halaman Kompas Kiblat"
+              className="space-y-3"
+            >
+              {kiblatRowPartners.map(partner => (
+                <InFeedPartnerBanner
+                  key={partner.id}
+                  partner={partner}
+                  variant="card"
+                />
+              ))}
+            </section>
+          )}
         </div>
 
         {/* Right: Detailed Geodetic Coordinates & Calibration Guide (5 cols) */}

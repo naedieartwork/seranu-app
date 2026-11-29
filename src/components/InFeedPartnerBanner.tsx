@@ -6,6 +6,7 @@ import { PartnerDetailSheet, PartnerLogoBadge } from './PartnerDetailSheet';
 export interface InFeedPartnerBannerProps {
   partner: RemoteMajelisPartner;
   className?: string;
+  variant?: 'inline' | 'card';
 }
 
 /**
@@ -14,20 +15,29 @@ export interface InFeedPartnerBannerProps {
  */
 export const InFeedPartnerBanner: React.FC<InFeedPartnerBannerProps> = ({
   partner,
-  className = ''
+  className = '',
+  variant = 'inline'
 }) => {
   const [isDetailOpen, setIsDetailOpen] = useState<boolean>(false);
 
   const ctaText = partner.ctaLabel || 'Info Lebih Lanjut';
   const summaryText = partner.tagline || partner.description;
 
+  const buttonClassName =
+    variant === 'card'
+      ? 'group w-full text-left block rounded-2xl bg-[#0B2920] border border-[#1B4A39] hover:border-[#D4AF37]/50 px-4 py-3.5 shadow-lg transition-colors cursor-pointer'
+      : 'group w-full text-left block bg-transparent py-3 px-2 border-y border-emerald-800/30 hover:border-[#D4AF37]/40 transition-colors cursor-pointer';
+
   return (
     <>
-      <aside aria-label={`Mitra Resmi: ${partner.name}`} className={`my-3 ${className}`}>
+      <aside
+        aria-label={`Mitra Resmi: ${partner.name}`}
+        className={`${variant === 'card' ? '' : 'my-3'} ${className}`.trim()}
+      >
         <button
           type="button"
           onClick={() => setIsDetailOpen(true)}
-          className="group w-full text-left block bg-transparent py-3 px-2 border-y border-emerald-800/30 hover:border-[#D4AF37]/40 transition-colors cursor-pointer"
+          className={buttonClassName}
         >
           <div className="flex items-start gap-3">
             <PartnerLogoBadge
