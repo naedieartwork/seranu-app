@@ -1451,7 +1451,7 @@ export default function App() {
               <NearbyMosqueMapModal
                 isOpen={true}
                 asPage
-                initialFilter="masjid"
+                initialFilter="semua"
                 selectedCity={selectedCity}
                 onSelectCity={setSelectedCity}
                 onUpdateUserCoords={(lat, lng) =>

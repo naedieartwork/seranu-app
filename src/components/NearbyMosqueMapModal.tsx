@@ -36,7 +36,7 @@ export interface NearbyWorshipPlace {
 
 interface NearbyMosqueMapModalProps {
   isOpen: boolean;
-  initialFilter: 'masjid' | 'mushola';
+  initialFilter?: WorshipPlaceFilter;
   selectedCity: IndonesianCity;
   onSelectCity?: (city: IndonesianCity) => void;
   onUpdateUserCoords?: (lat: number, lng: number) => void;
@@ -104,6 +104,11 @@ const OVERPASS_GET_ENDPOINTS = [
   'https://overpass.kumi.systems/api/interpreter'
 ];
 
+const SEARCH_RADIUS_STEPS = [300, 1000, 3000] as const;
+
+const NON_MUSLIM_NAME_REGEX =
+  /\b(gereja|church|kapel|chapel|katedral|cathedral|paroki|gki|gpib|hkbp|gbi|gkj|gkp|gpd[i]?|advent|pentakosta|katolik|kristen|pura|vihara|wihara|klenteng|kelenteng|temple|pagoda|synagogue|sinagoga|biara|seminari)\b/i;
+
 export function calculateHaversineMeters(
   lat1: number,
   lng1: number,
@@ -156,10 +161,53 @@ function normalizeBearing360(deg: number): number {
 }
 
 function formatDistanceLabel(meters: number): string {
-  if (meters < 1000) {
-    return `${meters} m`;
+  const rounded = Math.max(0, Math.round(meters));
+  if (rounded < 1000) {
+    return `${rounded} m`;
   }
-  return `${(meters / 1000).toFixed(2)} km`;
+  return `${(rounded / 1000).toFixed(2)} km`;
+}
+
+function formatRadiusLabel(meters: number): string {
+  if (meters < 1000) {
+    return `${meters} meter`;
+  }
+  return `${meters.toLocaleString('id-ID')} meter`;
+}
+
+function isNonMuslimWorshipPlace(tags: Record<string, string> = {}, rawName: string = ''): boolean {
+  const religion = (tags.religion || '').trim().toLowerCase();
+  if (religion) {
+    return religion !== 'muslim' && religion !== 'islam';
+  }
+
+  const building = (tags.building || '').trim().toLowerCase();
+  if (building === 'mosque') {
+    return false;
+  }
+  if (
+    building === 'church' ||
+    building === 'cathedral' ||
+    building === 'chapel' ||
+    building === 'temple' ||
+    building === 'synagogue' ||
+    building === 'shrine'
+  ) {
+    return true;
+  }
+
+  const nameOnly = [
+    rawName,
+    tags.name,
+    tags['name:id'],
+    tags.official_name,
+    tags.alt_name,
+    tags.denomination
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return NON_MUSLIM_NAME_REGEX.test(nameOnly);
 }
 
 function classifyWorshipCategory(tags: Record<string, string> = {}, rawName: string = ''): 'masjid' | 'mushola' {
@@ -169,6 +217,8 @@ function classifyWorshipCategory(tags: Record<string, string> = {}, rawName: str
     tags['name:id'],
     tags.official_name,
     tags.alt_name,
+    tags.short_name,
+    tags.loc_name,
     tags.designation,
     tags.building,
     tags.description,
@@ -184,9 +234,16 @@ function classifyWorshipCategory(tags: Record<string, string> = {}, rawName: str
     combined.includes('musholla') ||
     combined.includes('musala') ||
     combined.includes('musalla') ||
+    combined.includes('mushala') ||
     combined.includes('langgar') ||
     combined.includes('surau') ||
-    combined.includes('prayer_room')
+    combined.includes('tajug') ||
+    combined.includes('tajuk') ||
+    combined.includes('meunasah') ||
+    combined.includes('prayer_room') ||
+    combined.includes('prayer room') ||
+    combined.includes('ruang sholat') ||
+    combined.includes('ruang salat')
   ) {
     return 'mushola';
   }
@@ -282,17 +339,12 @@ function parseOverpassElements(
   centerLat: number,
   centerLng: number
 ): NearbyWorshipPlace[] {
-  const seenCoords = new Set<string>();
-  const parsed: NearbyWorshipPlace[] = [];
+  const byCoordKey = new Map<string, { place: NearbyWorshipPlace; hasExplicitName: boolean }>();
 
   elements.forEach((el, idx) => {
     const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
     const lng = typeof el.lon === 'number' ? el.lon : el.center?.lon;
     if (typeof lat !== 'number' || typeof lng !== 'number') return;
-
-    const coordKey = `${lat.toFixed(4)}:${lng.toFixed(4)}`;
-    if (seenCoords.has(coordKey)) return;
-    seenCoords.add(coordKey);
 
     const tags: Record<string, string> = el.tags || {};
     const rawTitle: string =
@@ -305,6 +357,17 @@ function parseOverpassElements(
       tags.description ||
       '';
 
+    if (isNonMuslimWorshipPlace(tags, rawTitle)) {
+      return;
+    }
+
+    const coordKey = `${lat.toFixed(4)}:${lng.toFixed(4)}`;
+    const hasExplicitName = Boolean(rawTitle.trim());
+    const existing = byCoordKey.get(coordKey);
+    if (existing && (existing.hasExplicitName || !hasExplicitName)) {
+      return;
+    }
+
     const category = classifyWorshipCategory(tags, rawTitle);
     const displayName =
       rawTitle.trim() ||
@@ -316,26 +379,31 @@ function parseOverpassElements(
     const distanceMeters = calculateHaversineMeters(centerLat, centerLng, lat, lng);
     const facilities = buildFacilitiesFromOsmTags(tags, category);
 
-    parsed.push({
-      id: `osm-${el.type || 'node'}-${el.id || idx}`,
-      name: displayName,
-      category,
-      address,
-      lat,
-      lng,
-      distanceMeters,
-      facilities
+    byCoordKey.set(coordKey, {
+      hasExplicitName,
+      place: {
+        id: `osm-${el.type || 'node'}-${el.id || idx}`,
+        name: displayName,
+        category,
+        address,
+        lat,
+        lng,
+        distanceMeters,
+        facilities
+      }
     });
   });
 
+  const parsed = Array.from(byCoordKey.values()).map(entry => entry.place);
   parsed.sort((a, b) => a.distanceMeters - b.distanceMeters);
   return parsed;
 }
 
-// Fallback Geocoding: Pencarian teks sederhana ('masjid terdekat', 'masjid', 'mushola') melalui Nominatim API
+// Fallback Geocoding: Mencari Masjid, Mushola, Musholla, Langgar, Surau & tempat ibadah via Nominatim sesuai radius bertahap
 async function queryNominatimFallbackGeocoding(
   centerLat: number,
   centerLng: number,
+  radiusMeters: number,
   timeoutMs: number = 7000
 ): Promise<NearbyWorshipPlace[]> {
   const buildViewboxParam = (deltaKm: number, bounded: boolean) => {
@@ -369,15 +437,16 @@ async function queryNominatimFallbackGeocoding(
     }
   };
 
-  const viewbox2500m = buildViewboxParam(2.5, true);
-  const viewboxWide = buildViewboxParam(6.0, false);
+  const radiusKm = Math.max(0.35, radiusMeters / 1000);
+  const viewboxBounded = buildViewboxParam(radiusKm, true);
 
-  const candidateUrls = [
-    `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent('masjid terdekat')}&limit=20&${viewboxWide}`,
-    `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent('masjid')}&limit=25&${viewbox2500m}`,
-    `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent('mushola')}&limit=20&${viewbox2500m}`,
-    `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent('place of worship')}&limit=25&${viewbox2500m}`
-  ];
+  const searchTerms = ['mushola', 'musholla', 'langgar', 'surau', 'masjid', 'place of worship'];
+  const candidateUrls = searchTerms.map(
+    term =>
+      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
+        term
+      )}&limit=25&${viewboxBounded}`
+  );
 
   const settled = await Promise.allSettled(candidateUrls.map(u => fetchNominatimUrl(u)));
   let rawItems: any[] = [];
@@ -389,20 +458,6 @@ async function queryNominatimFallbackGeocoding(
       rawItems = rawItems.concat(result.value);
     }
   });
-
-  if (rawItems.length === 0) {
-    const broaderUrls = [
-      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent('masjid')}&limit=25&${viewboxWide}`,
-      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent('mushola')}&limit=20&${viewboxWide}`
-    ];
-    const broaderSettled = await Promise.allSettled(broaderUrls.map(u => fetchNominatimUrl(u)));
-    broaderSettled.forEach(result => {
-      if (result.status === 'fulfilled') {
-        anySucceeded = true;
-        rawItems = rawItems.concat(result.value);
-      }
-    });
-  }
 
   if (!anySucceeded && rawItems.length === 0) {
     throw new Error('Nominatim fallback unreachable');
@@ -416,9 +471,11 @@ async function queryNominatimFallbackGeocoding(
     const lng = Number(item.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
+    const distanceMeters = calculateHaversineMeters(centerLat, centerLng, lat, lng);
+    if (distanceMeters > radiusMeters) return;
+
     const coordKey = `${lat.toFixed(4)}:${lng.toFixed(4)}`;
     if (seenCoords.has(coordKey)) return;
-    seenCoords.add(coordKey);
 
     const displayNameFull: string = String(item.display_name || '');
     const parts = displayNameFull
@@ -427,10 +484,14 @@ async function queryNominatimFallbackGeocoding(
       .filter(Boolean);
 
     const rawName = String(item.name || parts[0] || 'Tempat Ibadah Sekitar');
+    if (isNonMuslimWorshipPlace({}, rawName)) {
+      return;
+    }
+
+    seenCoords.add(coordKey);
     const category = classifyWorshipCategory({}, `${rawName} ${displayNameFull}`);
     const address =
       parts.slice(1, 4).join(', ') || `Koordinat ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-    const distanceMeters = calculateHaversineMeters(centerLat, centerLng, lat, lng);
 
     parsed.push({
       id: `nominatim-${item.place_id || idx}`,
@@ -451,48 +512,104 @@ async function queryNominatimFallbackGeocoding(
   return parsed;
 }
 
+function buildOverpassMuslimWorshipQuery(
+  centerLat: number,
+  centerLng: number,
+  radiusMeters: number
+): string {
+  // Ambil seluruh objek amenity=place_of_worship + religion=muslim (termasuk Mushola, Musholla, Langgar, Surau, Masjid)
+  // tanpa memfilter kata kunci hanya "Masjid", serta tangkap entitas place_of_worship tanpa tag religion & building=mosque.
+  return `[out:json][timeout:8];(node["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusMeters},${centerLat},${centerLng});way["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusMeters},${centerLat},${centerLng});relation["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusMeters},${centerLat},${centerLng});node["amenity"="place_of_worship"][!"religion"](around:${radiusMeters},${centerLat},${centerLng});way["amenity"="place_of_worship"][!"religion"](around:${radiusMeters},${centerLat},${centerLng});relation["amenity"="place_of_worship"][!"religion"](around:${radiusMeters},${centerLat},${centerLng});node["building"="mosque"](around:${radiusMeters},${centerLat},${centerLng});way["building"="mosque"](around:${radiusMeters},${centerLat},${centerLng});relation["building"="mosque"](around:${radiusMeters},${centerLat},${centerLng}););out center 100;`;
+}
+
 async function fetchRealOverpassWorshipPlaces(
   centerLat: number,
-  centerLng: number
-): Promise<{ places: NearbyWorshipPlace[]; error: string | null }> {
-  const radiusMeters = 2500;
-  // Kueri fleksibel: menyasar SEMUA entitas dengan 'amenity=place_of_worship' dalam radius 2.500m
-  // tanpa memedulikan sub-tag agama ('religion') atau nama resmi
-  const query = `[out:json][timeout:8];(node["amenity"="place_of_worship"](around:${radiusMeters},${centerLat},${centerLng});way["amenity"="place_of_worship"](around:${radiusMeters},${centerLat},${centerLng});relation["amenity"="place_of_worship"](around:${radiusMeters},${centerLat},${centerLng}););out center 80;`;
+  centerLng: number,
+  options?: {
+    startRadiusMeters?: number;
+    onRadiusStep?: (radiusMeters: number) => void;
+  }
+): Promise<{ places: NearbyWorshipPlace[]; radiusUsed: number; error: string | null }> {
+  const startRadius = options?.startRadiusMeters ?? SEARCH_RADIUS_STEPS[0];
+  const radiusSequence = SEARCH_RADIUS_STEPS.filter(r => r >= startRadius);
+  const stepsToTry = radiusSequence.length > 0 ? radiusSequence : [...SEARCH_RADIUS_STEPS];
 
-  for (const endpoint of OVERPASS_GET_ENDPOINTS) {
-    try {
-      const json = await queryOverpassGetEndpoint(endpoint, query, 7500);
-      if (json && Array.isArray(json.elements)) {
-        const places = parseOverpassElements(json.elements, centerLat, centerLng);
-        if (places.length > 0) {
-          return { places, error: null };
+  let overpassReachable = false;
+  let lastRadiusTried = stepsToTry[stepsToTry.length - 1];
+
+  for (const radiusMeters of stepsToTry) {
+    lastRadiusTried = radiusMeters;
+    options?.onRadiusStep?.(radiusMeters);
+    const query = buildOverpassMuslimWorshipQuery(centerLat, centerLng, radiusMeters);
+
+    let stepSucceeded = false;
+    for (const endpoint of OVERPASS_GET_ENDPOINTS) {
+      try {
+        const json = await queryOverpassGetEndpoint(endpoint, query, 7500);
+        if (json && Array.isArray(json.elements)) {
+          overpassReachable = true;
+          stepSucceeded = true;
+          const places = parseOverpassElements(json.elements, centerLat, centerLng);
+          if (places.length > 0) {
+            return { places, radiusUsed: radiusMeters, error: null };
+          }
+          break;
         }
-        break;
+      } catch {
+        // Lanjut ke mirror Overpass berikutnya
       }
-    } catch {
-      // Lanjut ke mirror Overpass berikutnya
+    }
+
+    // Jika seluruh mirror Overpass tidak merespons pada tahap ini, langsung beralih ke Nominatim
+    if (!stepSucceeded) {
+      break;
     }
   }
 
-  try {
-    const nominatimPlaces = await queryNominatimFallbackGeocoding(centerLat, centerLng, 7000);
-    return {
-      places: nominatimPlaces,
-      error: null
-    };
-  } catch {
+  // Fallback Nominatim dengan pencarian radius bertahap yang sama (300m -> 1000m -> 3000m)
+  let nominatimReachable = false;
+  for (const radiusMeters of stepsToTry) {
+    lastRadiusTried = radiusMeters;
+    options?.onRadiusStep?.(radiusMeters);
+    try {
+      const nominatimPlaces = await queryNominatimFallbackGeocoding(
+        centerLat,
+        centerLng,
+        radiusMeters,
+        7000
+      );
+      nominatimReachable = true;
+      if (nominatimPlaces.length > 0) {
+        return {
+          places: nominatimPlaces,
+          radiusUsed: radiusMeters,
+          error: null
+        };
+      }
+    } catch {
+      break;
+    }
+  }
+
+  if (overpassReachable || nominatimReachable) {
     return {
       places: [],
-      error:
-        'Layanan direktori peta OpenStreetMap sedang sibuk atau dibatasi oleh jaringan perangkat Anda. Anda tetap dapat melihat seluruh masjid dan mushola terdekat secara langsung melalui Google Maps.'
+      radiusUsed: lastRadiusTried,
+      error: null
     };
   }
+
+  return {
+    places: [],
+    radiusUsed: lastRadiusTried,
+    error:
+      'Layanan direktori peta OpenStreetMap sedang sibuk atau dibatasi oleh jaringan perangkat Anda. Anda tetap dapat melihat seluruh masjid dan mushola terdekat secara langsung melalui Google Maps.'
+  };
 }
 
 export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
   isOpen,
-  initialFilter,
+  initialFilter = 'semua',
   selectedCity,
   onSelectCity,
   onUpdateUserCoords,
@@ -514,6 +631,8 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
   const [gpsErrorState, setGpsErrorState] = useState<GpsErrorState | null>(null);
 
   const [places, setPlaces] = useState<NearbyWorshipPlace[]>([]);
+  const [searchRadiusMeters, setSearchRadiusMeters] = useState<number>(SEARCH_RADIUS_STEPS[0]);
+  const [searchStageLabel, setSearchStageLabel] = useState<string>('Mencari dalam radius 300 m...');
   const [isLoadingPlaces, setIsLoadingPlaces] = useState<boolean>(false);
   const [overpassError, setOverpassError] = useState<string | null>(null);
   const [selectedPlace, setSelectedPlace] = useState<NearbyWorshipPlace | null>(null);
@@ -535,6 +654,8 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
   const onSelectCityRef = useRef(onSelectCity);
   const selectedCityRef = useRef(selectedCity);
   const gpsAttemptIdRef = useRef<number>(0);
+  const searchAttemptIdRef = useRef<number>(0);
+  const routeAttemptIdRef = useRef<number>(0);
 
   useEffect(() => {
     mapBearingRef.current = mapBearing;
@@ -559,26 +680,128 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
       setActiveRoutePlace(null);
       setGpsStatusNote(null);
       setGpsErrorState(null);
+      setSearchRadiusMeters(SEARCH_RADIUS_STEPS[0]);
       setMapBearing(0);
       mapBearingRef.current = 0;
       setOrientationMode('north-up');
     } else {
       gpsAttemptIdRef.current += 1;
+      searchAttemptIdRef.current += 1;
+      routeAttemptIdRef.current += 1;
       setIsDetectingGps(false);
     }
   }, [isOpen, initialFilter]);
+
+  const drawRouteOnMap = useCallback(
+    async (
+      place: NearbyWorshipPlace,
+      origin: { lat: number; lng: number },
+      options?: { orientHeadingUp?: boolean }
+    ) => {
+      const routeAttemptId = ++routeAttemptIdRef.current;
+      const updatedPlace: NearbyWorshipPlace = {
+        ...place,
+        distanceMeters: calculateHaversineMeters(origin.lat, origin.lng, place.lat, place.lng)
+      };
+
+      setSelectedPlace(updatedPlace);
+      setActiveRoutePlace(updatedPlace);
+
+      const map = mapInstanceRef.current;
+      const routeLayer = routeLayerRef.current;
+      if (!map || !routeLayer) return;
+
+      routeLayer.clearLayers();
+      setIsRouting(true);
+
+      let routeLatLngs: [number, number][] = [
+        [origin.lat, origin.lng],
+        [updatedPlace.lat, updatedPlace.lng]
+      ];
+
+      try {
+        const osrmUrl = `https://router.project-osrm.org/route/v1/foot/${origin.lng},${origin.lat};${updatedPlace.lng},${updatedPlace.lat}?overview=full&geometries=geojson`;
+        const res = await fetch(osrmUrl);
+        if (res.ok) {
+          const data = await res.json();
+          const coords = data?.routes?.[0]?.geometry?.coordinates;
+          if (Array.isArray(coords) && coords.length > 1) {
+            routeLatLngs = coords.map((c: [number, number]) => [c[1], c[0]]);
+          }
+        }
+      } catch {
+        routeLatLngs = [
+          [origin.lat, origin.lng],
+          [updatedPlace.lat, updatedPlace.lng]
+        ];
+      } finally {
+        if (routeAttemptIdRef.current === routeAttemptId) {
+          setIsRouting(false);
+        }
+      }
+
+      if (routeAttemptIdRef.current !== routeAttemptId) return;
+      if (!mapInstanceRef.current || !routeLayerRef.current) return;
+
+      routeLayerRef.current.clearLayers();
+
+      // Outer dark casing line
+      L.polyline(routeLatLngs, {
+        color: '#061A14',
+        weight: 8.5,
+        opacity: 0.82
+      }).addTo(routeLayerRef.current);
+
+      // Inner Soft Gold route polyline
+      const polyline = L.polyline(routeLatLngs, {
+        color: '#D4AF37',
+        weight: 4.8,
+        opacity: 1
+      }).addTo(routeLayerRef.current);
+
+      if (options?.orientHeadingUp) {
+        const bearingToDestination = calculateBearingDegrees(
+          origin.lat,
+          origin.lng,
+          updatedPlace.lat,
+          updatedPlace.lng
+        );
+
+        setOrientationMode('heading-up');
+        setMapBearing(bearingToDestination);
+        mapBearingRef.current = bearingToDestination;
+      }
+
+      mapInstanceRef.current.invalidateSize();
+      mapInstanceRef.current.fitBounds(polyline.getBounds(), {
+        padding: [70, 70],
+        maxZoom: 19
+      });
+    },
+    []
+  );
 
   const loadPlacesAroundCoordinates = useCallback(
     async (
       lat: number,
       lng: number,
       source: 'gps' | 'network' | 'manual' | 'fallback',
-      preferredFilter: WorshipPlaceFilter
+      preferredFilter: WorshipPlaceFilter,
+      startRadiusMeters: number = SEARCH_RADIUS_STEPS[0]
     ) => {
+      const searchAttemptId = ++searchAttemptIdRef.current;
+      routeAttemptIdRef.current += 1;
+
       setUserCoords({ lat, lng });
       setCoordsSource(source);
       setActiveRoutePlace(null);
       setOverpassError(null);
+      setSearchRadiusMeters(startRadiusMeters);
+      setSearchStageLabel(
+        startRadiusMeters === SEARCH_RADIUS_STEPS[0]
+          ? 'Mencari dalam radius 300 m...'
+          : `Memperluas radius ke ${startRadiusMeters.toLocaleString('id-ID')} m...`
+      );
       setIsLoadingPlaces(true);
 
       if (routeLayerRef.current) {
@@ -587,10 +810,24 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
 
       if (mapInstanceRef.current) {
         mapInstanceRef.current.invalidateSize();
-        mapInstanceRef.current.setView([lat, lng], 17, { animate: true });
+        const initialZoom = startRadiusMeters <= 300 ? 17 : startRadiusMeters <= 1000 ? 16 : 15;
+        mapInstanceRef.current.setView([lat, lng], initialZoom, { animate: true });
       }
 
-      const res = await fetchRealOverpassWorshipPlaces(lat, lng);
+      const res = await fetchRealOverpassWorshipPlaces(lat, lng, {
+        startRadiusMeters,
+        onRadiusStep: stepRadius => {
+          if (searchAttemptIdRef.current !== searchAttemptId) return;
+          setSearchRadiusMeters(stepRadius);
+          setSearchStageLabel(
+            stepRadius === SEARCH_RADIUS_STEPS[0]
+              ? 'Mencari dalam radius 300 m...'
+              : `Memperluas radius ke ${stepRadius.toLocaleString('id-ID')} m...`
+          );
+        }
+      });
+
+      if (searchAttemptIdRef.current !== searchAttemptId) return;
       setIsLoadingPlaces(false);
 
       const sorted = res.places
@@ -601,19 +838,30 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
         .sort((a, b) => a.distanceMeters - b.distanceMeters);
 
       setPlaces(sorted);
+      setSearchRadiusMeters(res.radiusUsed);
       setOverpassError(res.error);
 
       const matchingPreferred = sorted.filter(p =>
         preferredFilter === 'semua' ? true : p.category === preferredFilter
       );
+
+      let nearestTarget: NearbyWorshipPlace | null = null;
       if (matchingPreferred.length === 0 && sorted.length > 0 && preferredFilter !== 'semua') {
         setActiveFilter('semua');
-        setSelectedPlace(sorted[0]);
+        nearestTarget = sorted[0];
       } else {
-        setSelectedPlace(matchingPreferred[0] || sorted[0] || null);
+        nearestTarget = matchingPreferred[0] || sorted[0] || null;
+      }
+
+      if (nearestTarget) {
+        // Otomatis pilih titik urutan pertama (paling dekat) sebagai target rute awal
+        void drawRouteOnMap(nearestTarget, { lat, lng }, { orientHeadingUp: false });
+      } else {
+        setSelectedPlace(null);
+        setActiveRoutePlace(null);
       }
     },
-    []
+    [drawRouteOnMap]
   );
 
   const applyDetectedPosition = useCallback(
@@ -1016,9 +1264,9 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
 
     markersLayer.clearLayers();
 
-    // 1. 2.5km radius circle around User GPS location
+    // 1. Lingkaran radius pencarian aktif (300m / 1000m / 3000m) di sekitar titik pengguna
     L.circle([userCoords.lat, userCoords.lng], {
-      radius: 2500,
+      radius: searchRadiusMeters,
       color: '#D4AF37',
       weight: 1.4,
       opacity: 0.45,
@@ -1142,7 +1390,7 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
         setSelectedPlace(place);
       });
     });
-  }, [isOpen, userCoords, filteredPlaces, selectedPlace, activeRoutePlace]);
+  }, [isOpen, userCoords, searchRadiusMeters, filteredPlaces, selectedPlace, activeRoutePlace]);
 
   // Mode 1: "Arahkan ke Tujuan" (Heading-Up) - memutar peta agar garis rute dari pengguna ke masjid tujuan menghadap lurus ke atas layar
   const handleAlignHeadingToDestination = useCallback(
@@ -1190,84 +1438,24 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
 
   // Draw route polyline inside Leaflet map from userCoords to the chosen place and orient Heading-Up
   const handleDrawRouteToPlace = async (place: NearbyWorshipPlace) => {
-    const updatedPlace: NearbyWorshipPlace = {
-      ...place,
-      distanceMeters: calculateHaversineMeters(
-        userCoords.lat,
-        userCoords.lng,
-        place.lat,
-        place.lng
-      )
-    };
-    setSelectedPlace(updatedPlace);
-    setActiveRoutePlace(updatedPlace);
-
-    const map = mapInstanceRef.current;
-    const routeLayer = routeLayerRef.current;
-    if (!map || !routeLayer) return;
-
-    routeLayer.clearLayers();
-    setIsRouting(true);
-
-    let routeLatLngs: [number, number][] = [
-      [userCoords.lat, userCoords.lng],
-      [updatedPlace.lat, updatedPlace.lng]
-    ];
-
-    try {
-      const osrmUrl = `https://router.project-osrm.org/route/v1/foot/${userCoords.lng},${userCoords.lat};${updatedPlace.lng},${updatedPlace.lat}?overview=full&geometries=geojson`;
-      const res = await fetch(osrmUrl);
-      if (res.ok) {
-        const data = await res.json();
-        const coords = data?.routes?.[0]?.geometry?.coordinates;
-        if (Array.isArray(coords) && coords.length > 1) {
-          routeLatLngs = coords.map((c: [number, number]) => [c[1], c[0]]);
-        }
-      }
-    } catch {
-      routeLatLngs = [
-        [userCoords.lat, userCoords.lng],
-        [updatedPlace.lat, updatedPlace.lng]
-      ];
-    } finally {
-      setIsRouting(false);
-    }
-
-    // Outer dark casing line
-    L.polyline(routeLatLngs, {
-      color: '#061A14',
-      weight: 8.5,
-      opacity: 0.82
-    }).addTo(routeLayer);
-
-    // Inner Soft Gold route polyline
-    const polyline = L.polyline(routeLatLngs, {
-      color: '#D4AF37',
-      weight: 4.8,
-      opacity: 1
-    }).addTo(routeLayer);
-
-    // Otomatis putar peta ke Mode Heading-Up menghadap lurus ke masjid tujuan
-    const bearingToDestination = calculateBearingDegrees(
-      userCoords.lat,
-      userCoords.lng,
-      updatedPlace.lat,
-      updatedPlace.lng
-    );
-
-    setOrientationMode('heading-up');
-    setMapBearing(bearingToDestination);
-    mapBearingRef.current = bearingToDestination;
-
-    map.invalidateSize();
-    map.fitBounds(polyline.getBounds(), {
-      padding: [70, 70],
-      maxZoom: 19
-    });
+    await drawRouteOnMap(place, userCoords, { orientHeadingUp: true });
   };
 
   const handleRefreshGps = () => {
     void requestRealTimeGpsLocation(activeFilter);
+  };
+
+  const nextLargerRadius = SEARCH_RADIUS_STEPS.find(r => r > searchRadiusMeters) ?? null;
+
+  const handleExpandSearchRadius = () => {
+    if (!nextLargerRadius || isLoadingPlaces) return;
+    void loadPlacesAroundCoordinates(
+      userCoords.lat,
+      userCoords.lng,
+      coordsSource,
+      activeFilter,
+      nextLargerRadius
+    );
   };
 
   if (!isOpen) return null;
@@ -1557,7 +1745,9 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
-                  Rute Heading-Up ({mapBearing}°) ke{' '}
+                  {orientationMode === 'heading-up'
+                    ? `Rute Heading-Up (${mapBearing}°) ke `
+                    : 'Target Rute Terdekat ke '}
                   {activeRoutePlace.category === 'masjid' ? 'Masjid' : 'Mushola'}
                 </span>
               </div>
@@ -1614,13 +1804,13 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
           </div>
         )}
 
-        {/* Baris Filter Kategori (Masjid, Mushola, Semua) tepat di bawah peta & di atas Daftar Lokasi Terdekat */}
+        {/* Baris Filter Kategori (Semua, Masjid, Mushola) tepat di bawah peta & di atas Daftar Lokasi Terdekat */}
         <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide pt-1">
           {(
             [
+              { id: 'semua', label: `Semua (${places.length})` },
               { id: 'masjid', label: `Masjid (${masjidCount})` },
-              { id: 'mushola', label: `Mushola (${musholaCount})` },
-              { id: 'semua', label: `Semua (${places.length})` }
+              { id: 'mushola', label: `Mushola (${musholaCount})` }
             ] as { id: WorshipPlaceFilter; label: string }[]
           ).map(tab => {
             const isSelected = activeFilter === tab.id;
@@ -1652,16 +1842,28 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
                 Daftar Lokasi Terdekat ({filteredPlaces.length})
               </h2>
               <p className="text-xs text-[#B7C4BC]">
-                Radius 2.500 meter dari titik GPS Anda · Diurutkan dari yang paling dekat
+                Radius {formatRadiusLabel(searchRadiusMeters)} dari titik lokasi Anda · Diurutkan dari yang paling dekat
               </p>
             </div>
 
-            {(isDetectingGps || isLoadingPlaces) && (
-              <span className="text-xs font-semibold text-[#D4AF37] flex items-center gap-1.5">
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
-                <span>{isDetectingGps ? 'Membaca GPS...' : 'Memuat Data Peta...'}</span>
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {!isDetectingGps && !isLoadingPlaces && nextLargerRadius && (
+                <button
+                  type="button"
+                  onClick={handleExpandSearchRadius}
+                  className="min-h-[34px] px-3 py-1.5 rounded-xl bg-[#10362A] border border-[#D4AF37]/45 hover:border-[#D4AF37] text-[11px] font-bold text-[#FFE57F] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Perluas ke {formatRadiusLabel(nextLargerRadius)}
+                </button>
+              )}
+
+              {(isDetectingGps || isLoadingPlaces) && (
+                <span className="text-xs font-semibold text-[#D4AF37] flex items-center gap-1.5">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
+                  <span>{isDetectingGps ? 'Membaca GPS...' : searchStageLabel}</span>
+                </span>
+              )}
+            </div>
           </div>
 
           {overpassError && !isLoadingPlaces && (
@@ -1672,7 +1874,7 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <a
-                  href={`https://www.google.com/maps/search/masjid+terdekat/@${userCoords.lat},${userCoords.lng},15z`}
+                  href={`https://www.google.com/maps/search/masjid+mushola+terdekat/@${userCoords.lat},${userCoords.lng},16z`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C76B] text-[#061A14] font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors shadow-sm"
@@ -1699,11 +1901,20 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
                 {activeFilter === 'masjid'
                   ? 'Masjid'
                   : activeFilter === 'mushola'
-                  ? 'Mushola'
+                  ? 'Mushola / Langgar / Surau'
                   : 'Masjid atau Mushola'}{' '}
-                terdaftar di OpenStreetMap dalam radius 2.500 meter dari titik ini.
+                terdaftar di OpenStreetMap dalam radius {formatRadiusLabel(searchRadiusMeters)} dari titik ini.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
+                {nextLargerRadius && (
+                  <button
+                    type="button"
+                    onClick={handleExpandSearchRadius}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#10362A] border border-[#D4AF37]/50 hover:border-[#D4AF37] text-[#FFE57F] font-bold text-xs cursor-pointer"
+                  >
+                    Perluas Radius ke {formatRadiusLabel(nextLargerRadius)}
+                  </button>
+                )}
                 {places.length > 0 && activeFilter !== 'semua' && (
                   <button
                     type="button"
@@ -1714,7 +1925,7 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
                   </button>
                 )}
                 <a
-                  href={`https://www.google.com/maps/search/masjid+terdekat/@${userCoords.lat},${userCoords.lng},15z`}
+                  href={`https://www.google.com/maps/search/masjid+mushola+terdekat/@${userCoords.lat},${userCoords.lng},16z`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C76B] text-[#061A14] font-bold text-xs inline-flex items-center gap-2 transition-colors shadow-sm"
@@ -1728,9 +1939,10 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
 
           {/* Daftar Kartu Masjid & Mushola Memanjang Penuh ke Bawah */}
           <div className="space-y-3">
-            {filteredPlaces.map(place => {
+            {filteredPlaces.map((place, index) => {
               const isSelected = selectedPlace?.id === place.id;
               const isRouted = activeRoutePlace?.id === place.id;
+              const isNearest = index === 0;
               const placeBearing = calculateBearingDegrees(
                 userCoords.lat,
                 userCoords.lng,
@@ -1764,6 +1976,11 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
                         <span className="px-2.5 py-0.5 rounded-lg bg-[#061A14]/60 border border-[#D4AF37]/35 uppercase">
                           {place.category === 'masjid' ? 'Masjid' : 'Mushola'}
                         </span>
+                        {isNearest && (
+                          <span className="px-2 py-0.5 rounded-lg bg-[#D4AF37] text-[#061A14] text-[10px] font-extrabold uppercase tracking-wide">
+                            Terdekat
+                          </span>
+                        )}
                         <span className="font-mono-tabular text-sm">
                           {formatDistanceLabel(place.distanceMeters)}
                         </span>
@@ -1817,7 +2034,13 @@ export const NearbyMosqueMapModal: React.FC<NearbyMosqueMapModalProps> = ({
                         }`}
                       >
                         <Route className="w-4 h-4" />
-                        <span>{isRouted ? 'Rute Heading-Up Aktif' : 'Tampilkan Rute'}</span>
+                        <span>
+                          {isRouted
+                            ? orientationMode === 'heading-up'
+                              ? 'Rute Heading-Up Aktif'
+                              : 'Rute Terdekat Aktif'
+                            : 'Tampilkan Rute'}
+                        </span>
                       </button>
                     </div>
                   </div>
